@@ -1,0 +1,140 @@
+"""Common work embeddings, cosine profiles and persistent author collection."""
+import hashlib
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from threading import RLock
+from time import perf_counter
+
+import numpy as np
+
+
+class Conflict(Exception):
+    """The current collection does not allow this operation."""
+
+
+def clean(text):
+    text = text.strip()
+    if not text or "\x00" in text:
+        raise ValueError("Expected non-empty text without NUL characters")
+    return text
+
+
+def fingerprint(text):
+    return hashlib.sha256(" ".join(text.split()).encode("utf-8")).hexdigest()
+
+
+def unit(vector):
+    vector = np.asarray(vector, dtype=np.float32)
+    norm = np.linalg.norm(vector)
+    if not np.isfinite(norm) or norm == 0:
+        raise ValueError("Invalid embedding")
+    return vector / norm
+
+
+def profile(vectors):
+    return unit(np.mean(vectors, axis=0))
+
+
+@dataclass
+class Ranker:
+    names: np.ndarray
+    weights: np.ndarray
+    bias: np.ndarray = None
+
+    @classmethod
+    def cosine(cls, profiles):
+        names = sorted(profiles)
+        return cls(np.array(names), np.stack([profiles[a] for a in names]))
+
+    def predict(self, vector):
+        scores = self.weights @ vector
+        if self.bias is not None:
+            logits = scores + self.bias
+            scores = np.exp(logits - logits.max())
+            scores /= scores.sum()
+        order = np.argsort(-scores, kind="stable")[:3]
+        return [{"author": str(self.names[i]), "score": float(scores[i])} for i in order]
+
+
+def save_arrays(path, **arrays):
+    # Publish only a complete archive, including after a failed upload.
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("wb") as stream:
+        np.savez(stream, **arrays)
+    temporary.replace(path)
+
+
+class Library:
+    def __init__(self, encoder, folder=Path("output/attribution")):
+        self.encoder = encoder
+        self.lock = RLock()
+        self.folder = Path(folder)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.path = self.folder / "works.npz"
+        self.model_path = self.folder / "logistic.npz"
+        self.revision = None
+        self.classifier = None
+        self.works = {}
+        self.profiles = {}
+        if self.path.exists():
+            with np.load(self.path, allow_pickle=False) as data:
+                if data["version"].item() != encoder.version:
+                    raise Conflict("Incompatible encoder. Use a separate data directory.")
+                self.works = dict(zip(data["keys"], zip(data["authors"], data["vectors"])))
+                self.profiles = dict(zip(data["names"], data["profiles"]))
+                self.revision = data["revision"].item()
+            if self.model_path.exists():
+                with np.load(self.model_path, allow_pickle=False) as model:
+                    if model["revision"].item() == self.revision:
+                        self.classifier = Ranker(model["names"], model["weights"], model["bias"])
+
+    def add(self, author, texts):
+        author = clean(author)
+        incoming = {fingerprint(text): clean(text) for text in texts}
+        if not incoming:
+            raise ValueError("Upload at least one work")
+        with self.lock:
+            for key in incoming.keys() & self.works.keys():
+                if self.works[key][0] != author:
+                    raise Conflict("This work belongs to another author")
+            start = perf_counter()
+            added = {key: (author, unit(self.encoder.encode(text)))
+                     for key, text in incoming.items() if key not in self.works}
+            extracted = perf_counter()
+            if added:
+                works = {**self.works, **added}
+                profiles = self.profiles.copy()
+                profiles[author] = profile([v for a, v in works.values() if a == author])
+                authors, vectors = zip(*works.values())
+                revision = uuid.uuid4().hex
+                save_arrays(self.path, version=self.encoder.version, revision=revision, keys=list(works),
+                            authors=authors, vectors=vectors, names=list(profiles),
+                            profiles=list(profiles.values()))
+                self.works, self.profiles = works, profiles
+                self.revision, self.classifier = revision, None
+            return dict(author=author, added=len(added), skipped=len(texts) - len(added),
+                        extraction_s=extracted-start, update_s=perf_counter()-extracted)
+
+    def publish(self, revision, classifier):
+        with self.lock:
+            if revision != self.revision:
+                raise Conflict("Collection changed during training. Train again.")
+            save_arrays(self.model_path, revision=revision, names=classifier.names,
+                        weights=classifier.weights, bias=classifier.bias)
+            self.classifier = classifier
+
+    def predict(self, text, method="cosine"):
+        with self.lock:
+            if not self.profiles:
+                raise Conflict("Add an author first")
+            if method == "cosine":
+                model = Ranker.cosine(self.profiles)
+            elif method == "logistic":
+                if self.classifier is None:
+                    raise Conflict("Train the classifier on the current collection first")
+                model = self.classifier
+            else:
+                raise ValueError("Unknown method")
+            vector = unit(self.encoder.encode(clean(text)))
+            return model.predict(vector)

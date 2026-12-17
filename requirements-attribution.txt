@@ -1,0 +1,6 @@
+# Add to the existing Python 3.9 CUDA environment (requirements-cu128.txt).
+safetensors==0.5.3
+fastapi==0.119.1
+uvicorn==0.38.0
+python-multipart==0.0.20
+httpx==0.28.1
