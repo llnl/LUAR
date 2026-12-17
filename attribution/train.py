@@ -10,8 +10,8 @@ from threadpoolctl import threadpool_limits
 from .core import Ranker
 
 
-def fit(vectors, authors):
-    estimator = LogisticRegression(max_iter=1000, random_state=42)
+def fit(vectors, authors, class_weight=None):
+    estimator = LogisticRegression(max_iter=1000, random_state=42, class_weight=class_weight)
     with threadpool_limits(limits=1):
         start = perf_counter()
         estimator.fit(vectors, authors)
@@ -26,7 +26,12 @@ def fit(vectors, authors):
 
 if __name__ == "__main__":
     with np.load(io.BytesIO(sys.stdin.buffer.read()), allow_pickle=False) as data:
-        model, seconds = fit(data["vectors"], data["authors"])
+        vectors, authors = data["vectors"], data["authors"]
+    model, seconds = fit(vectors, authors)
+    balanced, balanced_seconds = fit(vectors, authors, class_weight="balanced")
     output = io.BytesIO()
-    np.savez(output, names=model.names, weights=model.weights, bias=model.bias, fit_s=seconds)
+    # Both fits use identical labels and sklearn's sorted class order.
+    np.savez(output, names=model.names, weights=model.weights, bias=model.bias,
+             balanced_weights=balanced.weights, balanced_bias=balanced.bias,
+             logistic_s=seconds, logistic_balanced_s=balanced_seconds)
     sys.stdout.buffer.write(output.getvalue())

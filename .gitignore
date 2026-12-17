@@ -1,6 +1,7 @@
 data
 pretrained_weights
 output
+/.work/
 *.out
 .DS_Store
 

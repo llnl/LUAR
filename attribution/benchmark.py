@@ -10,9 +10,14 @@ from time import perf_counter, sleep
 import numpy as np
 from sklearn.metrics import f1_score
 
-from .core import Library
+from .core import METHODS, Library
 from .jobs import Jobs
 from .pan18 import load_problems
+
+PROTOCOLS = {
+    "uniform": (1, 3, 5),
+    "unequal": (3, "extra_4", "mixed_1_5", "new_1_old_5"),
+}
 
 
 class TimedCache:
@@ -42,17 +47,31 @@ def metrics(expected, ranked, labels):
                 top3=mean(int(a in top) for a, top in rows))
 
 
-def evaluate(problem, k, cache, folder):
+def reference_counts(problem, scenario):
+    """Assign counts without consulting test labels. Rotate assignments over five seeds."""
+    authors = sorted(problem.references)
+    if scenario in (1, 3, 5):
+        return dict.fromkeys(authors, scenario)
+    if scenario == "new_1_old_5":
+        return {a: 1 if a in problem.newcomers else 5 for a in authors}
+    # Seed 42 starts with candidate00001, matching the five-author Postman example.
+    offset = (problem.manifest["seed"] - 42) % 5
+    counts = {"extra_4": (4, 3, 3, 3, 3), "mixed_1_5": (1, 2, 3, 4, 5)}[scenario]
+    return {a: counts[(i - offset) % 5] for i, a in enumerate(authors)}
+
+
+def evaluate(problem, scenario, cache, folder):
     library = Library(cache, folder)
     authors = sorted(problem.references)
     new = problem.newcomers
+    counts = reference_counts(problem, scenario)
     for author in authors:
         if author not in new:
-            library.add(author, problem.references[author][:k])
+            library.add(author, problem.references[author][:counts[author]])
 
     extraction = update = 0.
     for author in new:
-        texts = problem.references[author][:k]
+        texts = problem.references[author][:counts[author]]
         update += library.add(author, texts)["update_s"]
         extraction += sum(cache.seconds[t] for t in texts)
 
@@ -64,27 +83,33 @@ def evaluate(problem, k, cache, folder):
     if job["status"] != "completed":
         raise RuntimeError(job)
 
-    timings = dict(extraction_s=extraction, update_s=update, fit_s=job["fit_s"],
-                   job_s=job["total_s"], cosine_add_s=extraction + update,
-                   logistic_add_s=extraction + update + job["total_s"])
-    result = dict(problem=problem.name, k=k, authors=len(authors), newcomers=len(new),
-                  timings=timings)
+    timings = dict(extraction_s=extraction, update_s=update,
+                   fit_by_method_s=job["fit_by_method_s"], job_s=job["total_s"])
+    result = dict(problem=problem.name, scenario=scenario, authors=len(authors),
+                  newcomers=len(new), reference_counts=counts, timings=timings)
     truth = [author for author, _ in problem.tests]
-    for method in ("cosine", "logistic"):
+    for method in METHODS:
         ranked = [[row["author"] for row in library.predict(text, method)]
                   for _, text in problem.tests]
-        result[method] = dict(all=metrics(truth, ranked, authors), new=metrics(truth, ranked, new))
+        result[method] = dict(all=metrics(truth, ranked, authors), new=metrics(truth, ranked, new),
+                              rankings=dict(zip(sorted(problem.manifest["tests"]), ranked)))
     return result
 
 
 def summarize(results):
     """Equal weight per problem, regardless of the size of its candidate pool."""
     summary = []
-    for k in (1, 3, 5):
-        rows = [r for r in results if r["k"] == k]
-        times = {key: mean(r["timings"][key] for r in rows) for key in rows[0]["timings"]}
-        for method in ("cosine", "logistic"):
-            row = dict(k=k, method=method, **times)
+    for scenario in dict.fromkeys(r["scenario"] for r in results):
+        rows = [r for r in results if r["scenario"] == scenario]
+        times = [r["timings"] for r in rows]
+        for method in METHODS:
+            row = dict(scenario=scenario, method=method,
+                       extraction_s=mean(t["extraction_s"] for t in times),
+                       update_s=mean(t["update_s"] for t in times),
+                       fit_s=mean(t["fit_by_method_s"].get(method, 0.) for t in times),
+                       job_s=0. if method == "cosine" else mean(t["job_s"] for t in times))
+            # One job makes both classifiers available. Charge its wall time once per comparison.
+            row["add_s"] = row["extraction_s"] + row["update_s"] + row["job_s"]
             for group in ("all", "new"):
                 for metric in ("macro_f1", "top1", "top3"):
                     row[group+"_"+metric] = mean(r[method][group][metric] for r in rows)
@@ -95,9 +120,12 @@ def summarize(results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, default=Path("data/pan18.zip"))
-    parser.add_argument("--output", type=Path, default=Path("output/pan18.json"))
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--protocol", choices=PROTOCOLS, default="uniform")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
+    scenarios = PROTOCOLS[args.protocol]
+    output = args.output or Path(f"output/pan18-{args.protocol}-{args.seed}.json")
     problems = load_problems(args.archive, args.seed)
     import torch
     import sklearn
@@ -108,24 +136,25 @@ def main():
     cache = TimedCache(encoder)
     results = []
     for problem in problems:
-        for k in (1, 3, 5):
+        for scenario in scenarios:
             with tempfile.TemporaryDirectory() as folder:
-                result = evaluate(problem, k, cache, folder)
+                result = evaluate(problem, scenario, cache, folder)
             results.append(result)
-            print(problem.name, k, "references per author", flush=True)
+            print(problem.name, scenario, flush=True)
     summary = summarize(results)
-    report = dict(seed=args.seed, archive_sha256=hashlib.sha256(args.archive.read_bytes()).hexdigest(),
+    report = dict(seed=args.seed, protocol=args.protocol,
+                  archive_sha256=hashlib.sha256(args.archive.read_bytes()).hexdigest(),
                   encoder=cache.version, gpu=torch.cuda.get_device_name(), torch=torch.__version__,
                   sklearn=sklearn.__version__, numpy=np.__version__, encodings=len(cache.vectors),
                   manifest=[p.manifest for p in problems], results=results, summary=summary)
-    args.output.parent.mkdir(exist_ok=True, parents=True)
-    args.output.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    print("k method     F1    top1  top3  newF1 new1  new3  add(s)")
+    output.parent.mkdir(exist_ok=True, parents=True)
+    output.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print("scenario    method            F1    top1  top3  newF1 new1  new3  add(s)")
     for row in summary:
         scores = [row[g+"_"+m] for g in ("all", "new") for m in ("macro_f1", "top1", "top3")]
-        print(row["k"], f"{row['method']:9}", *(f"{v:.3f}" for v in scores),
-              f"{row[row['method']+'_add_s']:.3f}")
-    print(args.output)
+        print(f"{str(row['scenario']):11} {row['method']:17}", *(f"{v:.3f}" for v in scores),
+              f"{row['add_s']:.3f}")
+    print(output)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,8 @@ from time import perf_counter
 
 import numpy as np
 
+METHODS = ("cosine", "logistic", "logistic_balanced")
+
 
 class Conflict(Exception):
     """The current collection does not allow this operation."""
@@ -75,6 +77,7 @@ class Library:
         self.model_path = self.folder / "logistic.npz"
         self.revision = None
         self.classifier = None
+        self.balanced_classifier = None
         self.works = {}
         self.profiles = {}
         if self.path.exists():
@@ -87,7 +90,12 @@ class Library:
             if self.model_path.exists():
                 with np.load(self.model_path, allow_pickle=False) as model:
                     if model["revision"].item() == self.revision:
-                        self.classifier = Ranker(model["names"], model["weights"], model["bias"])
+                        names = model["names"]
+                        self.classifier = Ranker(names, model["weights"], model["bias"])
+                        # Archives written before balanced training contain only the standard fit.
+                        if "balanced_weights" in model:
+                            self.balanced_classifier = Ranker(
+                                names, model["balanced_weights"], model["balanced_bias"])
 
     def add(self, author, texts):
         author = clean(author)
@@ -112,17 +120,21 @@ class Library:
                             authors=authors, vectors=vectors, names=list(profiles),
                             profiles=list(profiles.values()))
                 self.works, self.profiles = works, profiles
-                self.revision, self.classifier = revision, None
+                self.revision = revision
+                self.classifier = self.balanced_classifier = None
             return dict(author=author, added=len(added), skipped=len(texts) - len(added),
                         extraction_s=extracted-start, update_s=perf_counter()-extracted)
 
-    def publish(self, revision, classifier):
+    def publish(self, revision, classifier, balanced_classifier):
         with self.lock:
             if revision != self.revision:
                 raise Conflict("Collection changed during training. Train again.")
             save_arrays(self.model_path, revision=revision, names=classifier.names,
-                        weights=classifier.weights, bias=classifier.bias)
+                        weights=classifier.weights, bias=classifier.bias,
+                        balanced_weights=balanced_classifier.weights,
+                        balanced_bias=balanced_classifier.bias)
             self.classifier = classifier
+            self.balanced_classifier = balanced_classifier
 
     def predict(self, text, method="cosine"):
         with self.lock:
@@ -130,10 +142,10 @@ class Library:
                 raise Conflict("Add an author first")
             if method == "cosine":
                 model = Ranker.cosine(self.profiles)
-            elif method == "logistic":
-                if self.classifier is None:
+            elif method in ("logistic", "logistic_balanced"):
+                model = self.classifier if method == "logistic" else self.balanced_classifier
+                if model is None:
                     raise Conflict("Train the classifier on the current collection first")
-                model = self.classifier
             else:
                 raise ValueError("Unknown method")
             vector = unit(self.encoder.encode(clean(text)))

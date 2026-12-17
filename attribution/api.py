@@ -14,7 +14,7 @@ MAX_BYTES = 2 * 1024 * 1024
 
 class Query(BaseModel):
     text: StrictStr
-    method: Literal["cosine", "logistic"] = "cosine"
+    method: Literal["cosine", "logistic", "logistic_balanced"] = "cosine"
 
 
 def create_app(library=None):
@@ -22,7 +22,7 @@ def create_app(library=None):
         from .encoder import Encoder
         library = Library(Encoder())
     jobs = Jobs(library)
-    app = FastAPI(title="LUAR Author Attribution", version="1.0")
+    app = FastAPI(title="LUAR Author Attribution", version="1.1")
 
     @app.exception_handler(Conflict)
     async def conflict(request, exc):
@@ -37,7 +37,8 @@ def create_app(library=None):
         """List authors, distinct works per author and classifier availability."""
         with library.lock:
             counts = Counter(name for name, _ in library.works.values())
-            return {"authors": dict(counts), "classifier_ready": library.classifier is not None}
+            return {"authors": dict(counts), "classifier_ready": library.classifier is not None,
+                    "balanced_ready": library.balanced_classifier is not None}
 
     @app.post("/authors")
     def add_author(name: str = Form(...), files: List[UploadFile] = File(...)):
@@ -57,7 +58,7 @@ def create_app(library=None):
 
     @app.post("/train", status_code=202)
     def train():
-        """Refit logistic regression in a CPU process on all stored vectors."""
+        """Fit standard and class-balanced logistic regression on the same saved vectors."""
         return jobs.start()
 
     @app.get("/jobs/{job_id}")
@@ -69,7 +70,7 @@ def create_app(library=None):
 
     @app.post("/predict")
     def predict(query: Query):
-        """Rank up to three candidates by cosine similarity or logistic probability."""
+        """Rank up to three authors by cosine similarity or either classifier's probability."""
         if len(query.text.encode("utf-8")) > MAX_BYTES:
             raise HTTPException(413, "Maximum size is 2 MiB")
         return {"method": query.method, "candidates": library.predict(query.text, query.method)}

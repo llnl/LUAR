@@ -49,15 +49,19 @@ class Jobs:
                 capture_output=True, check=True, timeout=self.timeout - (perf_counter()-start)
             )
             with np.load(io.BytesIO(result.stdout), allow_pickle=False) as data:
-                model = Ranker(data["names"], data["weights"], data["bias"])
-                fit_s = data["fit_s"].item()
+                names = data["names"]
+                model = Ranker(names, data["weights"], data["bias"])
+                balanced = Ranker(names, data["balanced_weights"], data["balanced_bias"])
+                durations = dict(logistic=data["logistic_s"].item(),
+                                 logistic_balanced=data["logistic_balanced_s"].item())
             remaining = self.timeout - (perf_counter() - start)
             if remaining <= 0 or not self.library.lock.acquire(timeout=remaining):
                 outcome = dict(status="timed_out")
             else:
                 try:
-                    self.library.publish(revision, model)
-                    outcome = dict(status="completed", fit_s=fit_s)
+                    self.library.publish(revision, model, balanced)
+                    outcome = dict(status="completed", fit_s=sum(durations.values()),
+                                   fit_by_method_s=durations)
                 finally:
                     self.library.lock.release()
         except subprocess.TimeoutExpired:

@@ -1,12 +1,12 @@
 # Authorship attribution with LUAR
 
-This fork identifies the most likely authors of an English text from a collection of known authors. It compares two ways to incorporate new works. You can update a cosine similarity profile immediately or refit a logistic regression classifier on saved LUAR embeddings. Both methods return up to three candidates. The system assumes the true author is in the collection.
+This fork ranks up to three likely authors of an English text from a collection of known authors. It compares cosine similarity, standard logistic regression and class-weighted logistic regression on the same frozen LUAR embeddings. The system assumes the true author is in the collection.
 
 ## Project scope
 
 - **Upstream code.** This fork preserves the history of [LLNL/LUAR](https://github.com/LLNL/LUAR/tree/c0320eafb0a7685367ca00c12ecf5015d7e6daf3) through `c0320ea` and the Windows, CUDA and PAN20 setup in `691f870`. It reuses [SelfAttention](src/models/layers.py) directly and follows the [original LUAR architecture](src/models/transformer.py). The [upstream documentation](#learning-universal-authorship-representations) follows this guide.
 - **Pretrained model.** The [encoder adapter](attribution/encoder.py) uses [rrivera1849/LUAR-CRUD](https://huggingface.co/rrivera1849/LUAR-CRUD) at revision `27c903cfaaa8d8f8dc40df42b21e3aa96bfdc4ab`. It loads safetensors weights into the existing Transformers version with strict parameter checks. The encoder stays frozen throughout training and evaluation.
-- **New contributions.** The [attribution package](attribution/) adds incremental enrollment, persistent embeddings and profiles, a retrainable classifier, a FastAPI service and a reproducible PAN18 benchmark. The repository includes [tests](tests/) and [benchmark results](reports/pan18.csv).
+- **New contributions.** The [attribution package](attribution/) adds incremental enrollment, persistent embeddings and profiles, two retrainable classifiers, a FastAPI service and a reproducible PAN18 benchmark. The repository includes [tests](tests/) and [benchmark results](reports/).
 
 ## Run on Windows with PyCharm
 
@@ -30,10 +30,12 @@ To launch from PyCharm, run the `uvicorn` module with arguments `attribution.api
 Open [FastAPI /docs](http://127.0.0.1:8000/docs) and choose **Try it out**, or send the same requests from Postman.
 
 1. **Upload works** with `POST /authors`. Use multipart form data with a case-sensitive `name` field and one or more `files` fields. Each UTF-8 `.txt` file should contain one complete work of up to 2 MiB. Reuse a name to extend its profile. After whitespace normalization, the API skips duplicates for the same author and returns HTTP 409 for conflicting authors. The response includes `added`, `skipped`, `extraction_s` and `update_s`.
-2. **Check the collection** with `GET /authors`. It returns each author's distinct work count and whether the classifier is up to date.
+2. **Check the collection** with `GET /authors`. It returns each author's distinct work count, `classifier_ready` for standard regression and `balanced_ready` for weighted regression.
 3. **Predict immediately** with `POST /predict` using the JSON body below. The default method is `cosine`.
 4. **Train** with `POST /train` once the collection has at least two authors. The server returns HTTP 202 and a job `id`. Poll `GET /jobs/{job_id}` while the status is `running`. The possible final states are `completed`, `failed`, `timed_out` and `stale`. Only one job can run at a time. Job history lasts for the server session.
-5. **Compare** after the job completes. Send the same text to `POST /predict` with `method` set to `logistic`. Adding a distinct work updates the cosine profile immediately and makes logistic prediction unavailable (HTTP 409) until the next successful training job. If the collection changes during training, the server discards the stale result.
+5. **Compare** after the job completes. A single job fits both classifiers. Send the same text to `POST /predict` with `method` set to `cosine`, `logistic` and `logistic_balanced` in turn. Adding a distinct work updates the cosine profile immediately and invalidates both classifiers (HTTP 409) until the next successful training job. If the collection changes during training, the server discards both stale fits.
+
+**Upgrading an existing collection.** Restart the API to load the updated code. A compatible older `logistic.npz` still supports standard prediction. Run `POST /train` once to enable `logistic_balanced` without uploading the works again.
 
 Example request body for `POST /predict`
 
@@ -41,7 +43,7 @@ Example request body for `POST /predict`
 {"text": "The rain had stopped by the time we reached the station.", "method": "cosine"}
 ```
 
-To try both methods in a second PowerShell terminal, replace the example file paths with your own.
+To try all three methods in a second PowerShell terminal, replace the example file paths with your own.
 
 ```powershell
 $api = 'http://127.0.0.1:8000'
@@ -56,21 +58,26 @@ do {
 } while ($job.status -eq 'running')
 $job
 if ($job.status -eq 'completed') {
-    $query.method = 'logistic'
-    Invoke-RestMethod "$api/predict" -Method Post -ContentType 'application/json' -Body ($query | ConvertTo-Json)
+    foreach ($method in 'logistic','logistic_balanced') {
+        $query.method = $method
+        Invoke-RestMethod "$api/predict" -Method Post -ContentType 'application/json' -Body ($query | ConvertTo-Json)
+    }
 }
 ```
 
 ## How the methods work
 
-The [collection](attribution/core.py) uses the same encoder and `Ranker.predict` interface for both methods. Each work is split into consecutive chunks of at most 510 tokens plus two special tokens. The encoder processes up to 16 chunks per batch. Masked mean pooling, self-attention, max pooling and a linear projection produce one 512-dimensional vector per work. The collection applies L2 normalization, so each work contributes one unit vector regardless of length.
+The [collection](attribution/core.py) uses the same encoder and `Ranker.predict` interface for all three methods. Each work is split into consecutive chunks of at most 510 tokens plus two special tokens. The encoder processes up to 16 chunks per batch. Masked mean pooling, self-attention, max pooling and a linear projection produce one 512-dimensional vector per work. The collection applies L2 normalization, so each work contributes one unit vector regardless of length.
 
 - **Cosine similarity** compares the query vector with the normalized mean of each author's work vectors.
-- **Logistic regression** fits one example per work across all current authors. Scores are estimated class probabilities. Compare the rankings and accuracy across methods because the scores have different scales.
+- **Standard logistic regression** gives every work equal weight. Authors with more works contribute more training examples.
+- **Balanced logistic regression** uses `class_weight="balanced"`. Each work by author *i* receives weight `N / (C × n_i)`, where N is the total number of works, C is the number of authors and n_i is that author's work count. Each author therefore has the same total training weight. With equal counts all weights are one.
 
-The service stores names, SHA-256 fingerprints, embeddings and profiles in `output/attribution/works.npz`. It stores class labels, coefficients and intercepts in `output/attribution/logistic.npz`. Each file is replaced atomically. A shared revision identifies compatible profiles and classifier parameters. The collection does not retain raw text. Git ignores `output/`.
+The classifiers return probabilities under their respective training weights. Compare rankings and accuracy across methods. A weighted probability and a cosine similarity have different interpretations.
 
-The [training job](attribution/jobs.py) passes only embeddings and labels to a separate CPU process. The server stops the process if it exceeds the 3,600-second limit. Retraining reuses all embeddings, so `extraction_s` is zero. The `fit_s` field measures parameter fitting alone. The `total_s` field also includes process startup, data transfer and saving the model.
+The service stores names, SHA-256 fingerprints, embeddings and profiles in `output/attribution/works.npz`. It stores shared class labels and both sets of coefficients and intercepts in `output/attribution/logistic.npz`. Each file is replaced atomically. A shared revision identifies compatible profiles and classifier parameters. The collection does not retain raw text. Git ignores `output/`.
+
+The [training job](attribution/jobs.py) passes only embeddings and labels to a separate CPU process. The server stops the process if it exceeds the 3,600-second limit. Retraining reuses all embeddings, so `extraction_s` is zero. Job status reports `fit_by_method_s` for each classifier, their sum in `fit_s`, and wall time in `total_s` including process startup, transfer and persistence.
 
 ## Reproduce the PAN18 benchmark
 
@@ -79,28 +86,44 @@ The [PAN18 loader](attribution/pan18.py) reads the [official Zenodo archive](htt
 ```powershell
 $py = '.\venv\luar-gpu\Scripts\python.exe'
 & $py -m attribution.download --pan18
-& $py -m attribution.benchmark --seed 42
+& $py -m attribution.benchmark --protocol unequal --seed 42
 ```
 
-The resulting `output/pan18.json` records the configuration, archive checksum, selected filenames, newly enrolled authors, duplicates and per-problem results. After the run above, use these commands to reproduce the five-seed summary.
+The resulting `output/pan18-unequal-42.json` records the archive checksum, ordered reference filenames, the count used for each author, newcomers, duplicate files, timings and per-test rankings. Use the first indicated number of files from each author's list. To reproduce the five-seed comparison, run the remaining seeds and aggregate the reports.
 
 ```powershell
-foreach ($seed in 43,44,45,46) {
-    & $py -m attribution.benchmark --seed $seed --output "output/pan18-$seed.json"
+foreach ($seed in 43..46) {
+    & $py -m attribution.benchmark --protocol unequal --seed $seed
 }
-& $py -m attribution.report output/pan18.json output/pan18-43.json output/pan18-44.json output/pan18-45.json output/pan18-46.json
+$inputs = 42..46 | ForEach-Object { "output/pan18-unequal-$_.json" }
+& $py -m attribution.report @inputs --output output/summary-unequal.csv
 ```
 
 ### Evaluation protocol
 
-- **Split by work before chunking.** Keep the official reference and test sets separate. Remove duplicate references and check for identical text across the split after whitespace normalization within each problem. Sample five distinct works per author and use the first 1, 3 or 5. Both methods see the same test works in every scenario.
+- **Split by work before chunking.** Keep the official reference and test sets separate. Remove duplicate references and check for identical text across the split after whitespace normalization within each problem. Sample five distinct works per author, then take a prefix for each scenario. All methods use the same references per scenario and the same test works throughout.
 - **Simulate new authors.** Enroll 80% of candidates first, then add the remaining 20% as a group of 4, 3, 2 or 1 new authors, depending on the problem. Refit logistic regression from scratch on all available work vectors. For the new-author metrics, select test cases whose true author is new. All candidates still compete for each prediction. Macro-F1 for this subset averages over the new labels only.
 - **Average across problems and seeds.** Keep all 209 official test cases, including duplicates recorded in the manifest. The problems reuse texts and cover 78 distinct test works. Give each problem equal weight, then average the runs with equal weight per seed. The runs measure sensitivity to sample selection on the same corpus.
-- **Measure enrollment time.** Warm up the GPU and encode each distinct text once per run. Estimate the cost for the entire group of new authors from the first measured extraction time for each new work plus profile updates and storage. For logistic regression, add the full training job time. Exclude initial model loading, HTTP transfer, enrollment of existing authors and test predictions.
+- **Measure enrollment time.** Warm up the GPU and encode each distinct text once per run. Estimate the cost for the entire group of new authors from the first measured extraction time for each new work plus profile updates and storage. Both classifiers become available together. Their CSV rows show individual `fit_s` values and the same shared `job_s` and `add_s`. Exclude initial model loading, HTTP transfer, enrollment of existing authors and test predictions.
 
-### Results on an RTX 5070
+### Unequal reference counts on an RTX 5070
 
-The table shows mean scores as percentages for seeds 42–46. Enrollment time is in seconds. The [reference CSV](reports/pan18.csv) contains one row per seed, reference count (`k`) and method, followed by six rows labeled `mean`. Scores in the CSV are fractions. The aggregation command writes a fresh copy to `output/summary.csv`. Timings vary with hardware and system load.
+The [three-method report](reports/pan18-unequal.csv) covers four scenarios. For the two rotating scenarios, counts repeat in groups of five sorted candidate IDs and shift by one position per seed. Across seeds 42–46 each author receives the extra work exactly once and each mixed count exactly once. Assignment does not use test labels.
+
+| Scenario | Works per author | Cosine top-1 | Standard top-1 | Balanced top-1 |
+|---|---|---:|---:|---:|
+| `3` | Three each, control | 54.9% | 57.5% | 57.5% |
+| `extra_4` | Rotating 4, 3, 3, 3, 3 | 55.2% | 23.6% | 58.1% |
+| `mixed_1_5` | Rotating 1, 2, 3, 4, 5 | 53.3% | 23.1% | 57.0% |
+| `new_1_old_5` | One per newcomer, five per existing author | 50.6% | 48.2% | 56.1% |
+
+The mixed scenario uses the same total number of reference works as the control. Balanced regression led on average top-1 in all three unequal scenarios, although performance varied across problems and seeds. In the last scenario, top-1 on new authors alone was **42.8% balanced, 14.7% cosine and 0% standard**. With the milder 4/3 imbalance, cosine still led on overall macro-F1 (49.2% vs. 46.9% balanced) and top-3 (80.0% vs. 79.0%).
+
+**Five-author example.** For seed 42, `problem00004` and `extra_4`, author `candidate00001` has four works and the others have three each. On the 16 held-out texts, cosine identified 7 authors correctly, standard regression identified 4 and balanced regression identified 10. The [Postman comparison](reports/pan18-postman.csv) lists the top prediction, its score and the true author's rank for each request. A rank of `>3` means the author was absent from the returned list.
+
+### Original uniform baseline
+
+The [original two-method report](reports/pan18.csv) and table below preserve the baseline from commit `691169e`. Scores are percentages averaged over seeds 42–46. Its timings include a single classifier per job. To run all three methods with 1, 3 and 5 works per author, use `--protocol uniform` (the default) and aggregate the corresponding `output/pan18-uniform-<seed>.json` files separately. The two classifiers give identical rankings with equal counts.
 
 | Works per author | Method | Macro-F1 | Top-1 | Top-3 | New macro-F1 | New top-1 | New top-3 | Enrollment (s) |
 |---:|:---|---:|---:|---:|---:|---:|---:|---:|
@@ -124,7 +147,7 @@ $env:LUAR_GPU_TEST = '1'
 Remove-Item Env:LUAR_GPU_TEST
 ```
 
-The first run skips the GPU test by default. The second uses the real encoder and 15 PAN18 works to exercise the FastAPI endpoints, compare both methods and reload the saved profiles and classifier from a temporary directory.
+The first run skips the GPU test by default. The second uses the real encoder and 16 PAN18 works to exercise the FastAPI endpoints, compare all three methods and reload the saved profiles and classifiers from a temporary directory.
 
 ---
 

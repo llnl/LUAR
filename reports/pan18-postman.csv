@@ -1,0 +1,17 @@
+file,true_author,cosine,cosine_score,cosine_true_rank,logistic,logistic_score,logistic_true_rank,logistic_balanced,logistic_balanced_score,logistic_balanced_true_rank
+unknown00001.json,candidate00002,candidate00005,0.831441,2,candidate00001,0.227142,2,candidate00002,0.217786,1
+unknown00002.json,candidate00002,candidate00003,0.860921,3,candidate00001,0.218891,2,candidate00002,0.207581,1
+unknown00003.json,candidate00004,candidate00004,0.894202,1,candidate00004,0.237412,1,candidate00004,0.249443,1
+unknown00004.json,candidate00002,candidate00002,0.864887,1,candidate00001,0.228853,2,candidate00002,0.219336,1
+unknown00005.json,candidate00002,candidate00005,0.908654,3,candidate00001,0.225196,3,candidate00005,0.208366,2
+unknown00006.json,candidate00001,candidate00001,0.902659,1,candidate00001,0.286387,1,candidate00001,0.232594,1
+unknown00007.json,candidate00002,candidate00005,0.868068,2,candidate00001,0.215208,3,candidate00005,0.215392,2
+unknown00008.json,candidate00002,candidate00005,0.874795,>3,candidate00001,0.229222,>3,candidate00004,0.219182,>3
+unknown00009.json,candidate00004,candidate00004,0.928054,1,candidate00004,0.233794,1,candidate00004,0.246466,1
+unknown00010.json,candidate00004,candidate00005,0.875628,>3,candidate00001,0.224991,2,candidate00004,0.21349,1
+unknown00011.json,candidate00004,candidate00004,0.911949,1,candidate00004,0.258241,1,candidate00004,0.274144,1
+unknown00012.json,candidate00004,candidate00004,0.909021,1,candidate00001,0.224978,2,candidate00004,0.233593,1
+unknown00013.json,candidate00003,candidate00005,0.913367,2,candidate00001,0.216267,>3,candidate00004,0.211059,3
+unknown00014.json,candidate00002,candidate00005,0.908419,3,candidate00001,0.236275,3,candidate00005,0.20496,2
+unknown00015.json,candidate00004,candidate00005,0.893493,2,candidate00001,0.228379,2,candidate00004,0.220763,1
+unknown00016.json,candidate00005,candidate00005,0.869616,1,candidate00001,0.263635,2,candidate00001,0.21518,2

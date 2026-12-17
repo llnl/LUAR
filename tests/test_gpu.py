@@ -23,10 +23,11 @@ class GpuTest(unittest.TestCase):
                 self.assertEqual(client.get("/docs").status_code, 200)
                 self.assertEqual(client.get("/openapi.json").status_code, 200)
                 for author, works in problem.references.items():
+                    count = 4 if author == "candidate00001" else 3
                     files = [("files", (f"{i}.txt", text.encode("utf-8")))
-                             for i, text in enumerate(works[:3])]
+                             for i, text in enumerate(works[:count])]
                     result = client.post("/authors", data={"name": author}, files=files)
-                    self.assertEqual(result.json()["added"], 3)
+                    self.assertEqual(result.json()["added"], count)
                 query = {"text": problem.tests[0][1]}
                 original = client.post("/predict", json=query).json()["candidates"]
                 self.assertEqual(len(original), 3)
@@ -37,10 +38,11 @@ class GpuTest(unittest.TestCase):
                     time.sleep(.05)
                     job = client.get("/jobs/" + job["id"]).json()
                 self.assertEqual(job["status"], "completed", job)
-                self.assertEqual(job["works"], 15)
+                self.assertEqual(job["works"], 16)
             with TestClient(create_app(Library(encoder, folder))) as client:
                 self.assertEqual(client.post("/predict", json=query).json()["candidates"], original)
-                query["method"] = "logistic"
-                top = client.post("/predict", json=query).json()["candidates"]
-                self.assertEqual(len(top), 3)
-                self.assertTrue(all(row["author"] in problem.references for row in top))
+                for method in ("logistic", "logistic_balanced"):
+                    query["method"] = method
+                    top = client.post("/predict", json=query).json()["candidates"]
+                    self.assertEqual(len(top), 3)
+                    self.assertTrue(all(row["author"] in problem.references for row in top))

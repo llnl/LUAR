@@ -96,15 +96,19 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(job["extraction_s"], 0)
         self.assertGreaterEqual(job["total_s"], job["fit_s"])
         self.assertEqual(self.encoder.calls, ["first work", "second", "third"])
-        result = self.library.predict("query", "logistic")
-        self.assertEqual(result[0]["author"], "Ada")
+        results = {method: self.library.predict("query", method)
+                   for method in ("logistic", "logistic_balanced")}
+        self.assertEqual(results["logistic"][0]["author"], "Ada")
+        self.assertNotEqual(results["logistic"], results["logistic_balanced"])
         restarted = self.restart()
         restarted.add("Ada", ["second"])
-        self.assertEqual(restarted.predict("query", "logistic"), result)
+        for method, result in results.items():
+            self.assertEqual(restarted.predict("query", method), result)
         restarted.add("Charlie", ["fourth"])
         for collection in (restarted, self.restart()):
-            with self.assertRaises(Conflict):
-                collection.predict("query", "logistic")
+            for method in results:
+                with self.assertRaises(Conflict):
+                    collection.predict("query", method)
             self.assertEqual(len(collection.predict("query")), 3)
 
     def test_overlapping_training_and_stale_result(self):
@@ -133,16 +137,36 @@ class LibraryTests(unittest.TestCase):
 
 
 class ClassifierTests(unittest.TestCase):
+    def assert_matches_sklearn(self, x, labels, class_weight=None):
+        expected = LogisticRegression(class_weight=class_weight, max_iter=1000,
+                                      random_state=42).fit(x, labels)
+        ranker, _ = fit(x, labels, class_weight=class_weight)
+        for vector, probabilities in zip(x, expected.predict_proba(x)):
+            indices = np.argsort(-probabilities)[:3]
+            ranking = ranker.predict(vector)
+            self.assertEqual([r["author"] for r in ranking], expected.classes_[indices].tolist())
+            np.testing.assert_allclose([r["score"] for r in ranking], probabilities[indices])
+
     def test_ranking_and_probabilities_match_sklearn(self):
         rng = np.random.default_rng(42)
         for n in (2, 3, 5):
             with self.subTest(classes=n):
                 x = np.stack([unit(row) for row in rng.normal(size=(4*n, 8))])
                 labels = [str(i % n) for i in range(len(x))]
-                expected = LogisticRegression(max_iter=1000, random_state=42).fit(x, labels)
-                ranker, _ = fit(x, labels)
-                for vector, probabilities in zip(x, expected.predict_proba(x)):
-                    indices = np.argsort(-probabilities)[:3]
-                    ranking = ranker.predict(vector)
-                    self.assertEqual([r["author"] for r in ranking], expected.classes_[indices].tolist())
-                    np.testing.assert_allclose([r["score"] for r in ranking], probabilities[indices])
+                self.assert_matches_sklearn(x, labels)
+
+    def test_balanced_matches_sklearn_on_unequal_counts(self):
+        rng = np.random.default_rng(42)
+        for counts in ([5, 1], [4, 3, 3, 3, 3], [1, 3, 5]):
+            with self.subTest(counts=counts):
+                x = np.stack([unit(row) for row in rng.normal(size=(sum(counts), 8))])
+                labels = np.repeat([str(i) for i in range(len(counts))], counts)
+                self.assert_matches_sklearn(x, labels, class_weight="balanced")
+
+    def test_equal_counts_make_weighting_neutral(self):
+        x = np.array([[1., 0.], [0., 1.], [-1., 0.], [0., -1.]])
+        labels = ["A", "A", "B", "B"]
+        standard, _ = fit(x, labels)
+        balanced, _ = fit(x, labels, class_weight="balanced")
+        np.testing.assert_allclose(standard.weights, balanced.weights)
+        np.testing.assert_allclose(standard.bias, balanced.bias)
