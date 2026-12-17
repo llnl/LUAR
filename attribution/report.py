@@ -25,7 +25,11 @@ def records(reports):
 
 
 def write_report(inputs, output):
-    reports = sorted((json.loads(path.read_bytes()) for path in inputs), key=lambda r: r["seed"])
+    write_summary([json.loads(path.read_bytes()) for path in inputs], output)
+
+
+def write_summary(reports, output):
+    reports = sorted(reports, key=lambda r: r["seed"])
     if len({r["seed"] for r in reports}) != len(reports):
         raise ValueError("Duplicate seed")
     if len({(r["encoder"], r["archive_sha256"]) for r in reports}) != 1:

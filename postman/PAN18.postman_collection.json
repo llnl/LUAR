@@ -1,0 +1,134 @@
+{
+  "info": {
+    "name": "LUAR · PAN18",
+    "description": "Send requests manually, one job at a time. Each successful start request saves its job ID in a separate collection variable. Repeat the corresponding status request until the job completes. Benchmarking uses temporary collections. Importing extends the active persistent collection.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://127.0.0.1:8000" },
+    { "key": "benchmarkJobId", "value": "" },
+    { "key": "importJobId", "value": "" },
+    { "key": "trainJobId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Benchmark and download",
+      "item": [
+        {
+          "name": "1. Start PAN18 benchmark",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/benchmark",
+            "description": "Run a single seed with unequal reference counts. Choose Body > none for the default five seeds (42 through 46). The protocol can be unequal or uniform.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"protocol\": \"unequal\",\n  \"seeds\": [42]\n}",
+              "options": { "raw": { "language": "json" } }
+            }
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "if (pm.response.code === 202) {",
+                "  pm.collectionVariables.set('benchmarkJobId', pm.response.json().id);",
+                "}"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "2. Check benchmark status",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/jobs/{{benchmarkJobId}}",
+            "description": "When status is completed, generated_at shows the API server's local time with its UTC offset. The saved CSV path appears in report_path, for example output/benchmarks/2026-12-17_20-43-13+0200-pan18-unequal.csv. Keep using the benchmark job ID for the download request."
+          }
+        },
+        {
+          "name": "3. Download CSV report",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/jobs/{{benchmarkJobId}}/report",
+            "description": "Once the benchmark status is completed, use Send and Download to save a copy of the report."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Import authors and train",
+      "item": [
+        {
+          "name": "1. Import PAN18 references",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/pan18/import",
+            "description": "Under Body > form-data, select data/pan18.zip in the required archive file field. This request extends the active persistent collection. New works invalidate both classifiers. Keep include_unknown=false for evaluation. Setting it to true enrolls the test texts and invalidates their use as held-out queries for this collection.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "language", "type": "text", "value": "en", "description": "Choose en, fr, it, pl, sp or all." },
+                { "key": "split", "type": "text", "value": "all", "description": "Choose all, test or train." },
+                { "key": "include_unknown", "type": "text", "value": "false", "description": "Keep false to reserve unknown texts for testing." },
+                { "key": "archive", "type": "file", "src": [], "disabled": false, "description": "Required. Select the official data/pan18.zip file." }
+              ]
+            }
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "if (pm.response.code === 202) {",
+                "  pm.collectionVariables.set('importJobId', pm.response.json().id);",
+                "}"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "2. Check import status",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/jobs/{{importJobId}}"
+          }
+        },
+        {
+          "name": "3. List authors and classifier readiness",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/authors"
+          }
+        },
+        {
+          "name": "4. Train both classifiers",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/train",
+            "description": "After the import completes, train standard and balanced logistic regression on the saved embeddings."
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "if (pm.response.code === 202) {",
+                "  pm.collectionVariables.set('trainJobId', pm.response.json().id);",
+                "}"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "5. Check training status",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/jobs/{{trainJobId}}"
+          }
+        }
+      ]
+    }
+  ]
+}

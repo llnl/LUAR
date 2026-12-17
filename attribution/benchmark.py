@@ -11,7 +11,7 @@ import numpy as np
 from sklearn.metrics import f1_score
 
 from .core import METHODS, Library
-from .jobs import Jobs
+from .jobs import Jobs, remaining
 from .pan18 import load_problems
 
 PROTOCOLS = {
@@ -60,7 +60,7 @@ def reference_counts(problem, scenario):
     return {a: counts[(i - offset) % 5] for i, a in enumerate(authors)}
 
 
-def evaluate(problem, scenario, cache, folder):
+def evaluate(problem, scenario, cache, folder, deadline=None):
     library = Library(cache, folder)
     authors = sorted(problem.references)
     new = problem.newcomers
@@ -75,11 +75,13 @@ def evaluate(problem, scenario, cache, folder):
         update += library.add(author, texts)["update_s"]
         extraction += sum(cache.seconds[t] for t in texts)
 
-    jobs = Jobs(library)
+    jobs = Jobs(library, timeout=remaining(deadline) if deadline is not None else 3600)
     job = jobs.start()
     while job["status"] == "running":
         sleep(.01)
         job = jobs.get(job["id"])
+    if job["status"] == "timed_out":
+        raise TimeoutError
     if job["status"] != "completed":
         raise RuntimeError(job)
 
@@ -117,6 +119,20 @@ def summarize(results):
     return summary
 
 
+def run_scenarios(problems, protocol, cache, progress, deadline=None):
+    """Run each candidate pool in isolation for both CLI and API benchmarks."""
+    results = []
+    for problem in problems:
+        for scenario in PROTOCOLS[protocol]:
+            if deadline is not None:
+                remaining(deadline)
+            with tempfile.TemporaryDirectory() as folder:
+                result = evaluate(problem, scenario, cache, folder, deadline)
+            results.append(result)
+            progress(problem.name, scenario)
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, default=Path("data/pan18.zip"))
@@ -124,7 +140,6 @@ def main():
     parser.add_argument("--protocol", choices=PROTOCOLS, default="uniform")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
-    scenarios = PROTOCOLS[args.protocol]
     output = args.output or Path(f"output/pan18-{args.protocol}-{args.seed}.json")
     problems = load_problems(args.archive, args.seed)
     import torch
@@ -134,13 +149,8 @@ def main():
     encoder = Encoder()
     encoder.encode("Warm up CUDA before measuring the cost of adding an author.")
     cache = TimedCache(encoder)
-    results = []
-    for problem in problems:
-        for scenario in scenarios:
-            with tempfile.TemporaryDirectory() as folder:
-                result = evaluate(problem, scenario, cache, folder)
-            results.append(result)
-            print(problem.name, scenario, flush=True)
+    results = run_scenarios(problems, args.protocol, cache,
+                            lambda name, scenario: print(name, scenario, flush=True))
     summary = summarize(results)
     report = dict(seed=args.seed, protocol=args.protocol,
                   archive_sha256=hashlib.sha256(args.archive.read_bytes()).hexdigest(),

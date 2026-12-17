@@ -1,9 +1,14 @@
 import json
+import tempfile
 import unittest
+from hashlib import sha256
 from io import BytesIO
+from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
-from attribution.pan18 import load_problems
+from attribution.manual_testing import export_pan18
+from attribution.pan18 import ROOTS, load_catalog, load_problems
 
 
 def bundle(overlap=False, missing_test=False):
@@ -36,6 +41,101 @@ def bundle(overlap=False, missing_test=False):
         archive.writestr("training.zip", b"ignored")
         archive.writestr(root + ".zip", inner.getvalue())
     return outer
+
+
+def catalog_bundle(conflict=None):
+    """The same author changes candidate number in the second problem."""
+    outer = BytesIO()
+    with ZipFile(outer, "w") as bundle_file:
+        for split, root in ROOTS.items():
+            inner = BytesIO()
+            collection = []
+            with ZipFile(inner, "w") as archive:
+                for i, (lang, author, owner) in enumerate([
+                    ("en", "candidate1", "Ada"), ("en", "candidate2", "Ada"),
+                    ("en", "candidate1", "Bob"), ("fr", "candidate1", "Lou"),
+                ]):
+                    name = f"problem{i}"
+                    collection.append({"problem-name": name, "language": lang})
+                    folder = f"{root}/{name}/"
+                    info = {"unknown-folder": "unknown", "candidate-authors": [{"author-name": author}]}
+                    archive.writestr(folder + "problem-info.json", json.dumps(info))
+                    truth = [{"unknown-text": "query.txt", "true-author": author}]
+                    archive.writestr(folder + "ground-truth.json", json.dumps({"ground_truth": truth}))
+                    for j in range(7):
+                        work = f"{split} {owner} {j % 6}"
+                        if i == 2 and j == 1 and conflict == "partial":
+                            work = f"{split} Ada 1"
+                        archive.writestr(f"{folder}{author}/known{j}.txt", work)
+                    test = f"{split} {owner} query"
+                    if i == 2 and conflict == "owner":
+                        test = f"{split} Ada query"
+                    if i == 2 and conflict == "role":
+                        test = f"{split} Ada 1"
+                    archive.writestr(folder + "unknown/query.txt", test)
+                archive.writestr(root + "/collection-info.json", json.dumps(collection[::-1]))
+            bundle_file.writestr(root + ".zip", inner.getvalue())
+    return outer
+
+
+class CatalogTests(unittest.TestCase):
+    def test_all_known_works_and_labels_are_deduplicated_across_problems(self):
+        catalog = load_catalog(catalog_bundle())
+        self.assertEqual(len(catalog.references), 4)
+        self.assertEqual(len(catalog.aliases), 6)
+        ada = catalog.aliases["test/en/problem0/candidate1"]
+        self.assertEqual(ada, "pan18:test:en:candidate1")
+        self.assertEqual(ada, catalog.aliases["test/en/problem1/candidate2"])
+        self.assertNotEqual(ada, catalog.aliases["test/en/problem2/candidate1"])
+        self.assertNotEqual(ada, catalog.aliases["train/en/problem0/candidate1"])
+        self.assertEqual(catalog.references[ada], [f"test Ada {i}" for i in range(6)])
+        self.assertEqual(catalog.unknowns[ada], ["test Ada query"])
+
+    def test_language_and_split_selection(self):
+        catalog = load_catalog(catalog_bundle(), language="fr", split="train")
+        self.assertEqual(catalog.unknowns, {"pan18:train:fr:candidate1": ["train Lou query"]})
+        self.assertEqual(len(load_catalog(catalog_bundle(), language="all").references), 6)
+        self.assertEqual(len(load_catalog(catalog_bundle(), split="test").references), 2)
+        for options in ({"language": "de"}, {"split": "invalid"}, {"language": "pl"}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                load_catalog(catalog_bundle(), **options)
+
+    def test_rejects_conflicting_content_across_problems(self):
+        for conflict in ("partial", "role", "owner"):
+            with self.subTest(conflict=conflict), self.assertRaisesRegex(ValueError, "conflicting"):
+                load_catalog(catalog_bundle(conflict))
+
+
+class ManualTestingTests(unittest.TestCase):
+    def test_export_roles_and_safe_reruns(self):
+        data = catalog_bundle().getvalue()
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("attribution.manual_testing.PAN18_HASH", sha256(data).hexdigest()):
+            archive = Path(folder) / "fixture.zip"
+            archive.write_bytes(data)
+            output = Path(folder) / "data/manual-testing/pan18"
+            expected = (6, {"train": 36, "test": 6})
+            self.assertEqual(export_pan18(archive, output), expected)
+            self.assertEqual(export_pan18(archive, output), expected)
+            self.assertEqual(len(list(output.glob("*/train/*.txt"))), 36)
+            self.assertEqual(len(list(output.glob("*/test/*.txt"))), 6)
+            author = output / "pan18-test-en-candidate1"
+            self.assertEqual((author / "train/known0.txt").read_text(), "test Ada 0")
+            query = author / "test/problem0-query.txt"
+            self.assertEqual(query.read_text(), "test Ada query")
+            query.write_text("manual edit")
+            with self.assertRaises(FileExistsError):
+                export_pan18(archive, output)
+            self.assertEqual(query.read_text(), "manual edit")
+
+    def test_invalid_archive_creates_no_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            archive = Path(folder) / "invalid.zip"
+            archive.write_bytes(b"invalid")
+            output = Path(folder) / "data"
+            with self.assertRaisesRegex(ValueError, "official PAN18"):
+                export_pan18(archive, output)
+            self.assertFalse(output.exists())
 
 
 class Pan18Test(unittest.TestCase):

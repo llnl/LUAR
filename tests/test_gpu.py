@@ -13,6 +13,17 @@ from attribution.pan18 import load_problems
 
 @unittest.skipUnless(os.environ.get("LUAR_GPU_TEST") == "1", "set LUAR_GPU_TEST=1")
 class GpuTest(unittest.TestCase):
+    def wait_for_job(self, client, response):
+        self.assertEqual(response.status_code, 202)
+        job = response.json()
+        deadline = time.monotonic() + 60
+        while job["status"] == "running":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.05)
+            job = client.get("/jobs/" + job["id"]).json()
+        self.assertEqual(job["status"], "completed", job)
+        return job
+
     def test_pan18_upload_train_restart(self):
         from attribution.encoder import Encoder
         encoder = Encoder()
@@ -31,13 +42,7 @@ class GpuTest(unittest.TestCase):
                 query = {"text": problem.tests[0][1]}
                 original = client.post("/predict", json=query).json()["candidates"]
                 self.assertEqual(len(original), 3)
-                job = client.post("/train").json()
-                deadline = time.monotonic() + 60
-                while job["status"] == "running":
-                    self.assertLess(time.monotonic(), deadline)
-                    time.sleep(.05)
-                    job = client.get("/jobs/" + job["id"]).json()
-                self.assertEqual(job["status"], "completed", job)
+                job = self.wait_for_job(client, client.post("/train"))
                 self.assertEqual(job["works"], 16)
             with TestClient(create_app(Library(encoder, folder))) as client:
                 self.assertEqual(client.post("/predict", json=query).json()["candidates"], original)
@@ -46,3 +51,14 @@ class GpuTest(unittest.TestCase):
                     top = client.post("/predict", json=query).json()["candidates"]
                     self.assertEqual(len(top), 3)
                     self.assertTrue(all(row["author"] in problem.references for row in top))
+
+                # The five manually loaded authors are renumbered in the larger problems.
+                with open("data/pan18.zip", "rb") as archive:
+                    response = client.post("/pan18/import", data={"split": "test"},
+                                           files={"archive": ("pan18.zip", archive)})
+                job = self.wait_for_job(client, response)
+                self.assertEqual((job["added"], job["skipped"]), (123, 16))
+                self.assertEqual((job["total_authors"], job["total_works"]), (20, 139))
+                self.assertEqual(job["aliases"]["test/en/problem00001/candidate00008"],
+                                 "candidate00001")
+                self.assertFalse(client.get("/authors").json()["balanced_ready"])

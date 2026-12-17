@@ -99,21 +99,44 @@ class Library:
 
     def add(self, author, texts):
         author = clean(author)
-        incoming = {fingerprint(text): clean(text) for text in texts}
+        return dict(author=author, **self.add_many({author: texts}))
+
+    def add_many(self, groups, *, progress=None):
+        """Validate all labels before encoding and publish a single collection revision."""
+        incoming = {}
+        total = 0
+        for author, texts in groups.items():
+            author = clean(author)
+            for text in texts:
+                total += 1
+                key = fingerprint(text)
+                if key in incoming and incoming[key][0] != author:
+                    raise Conflict("This work belongs to another author")
+                incoming[key] = (author, clean(text))
         if not incoming:
             raise ValueError("Upload at least one work")
         with self.lock:
             for key in incoming.keys() & self.works.keys():
-                if self.works[key][0] != author:
+                if self.works[key][0] != incoming[key][0]:
                     raise Conflict("This work belongs to another author")
+            pending = {key: pair for key, pair in incoming.items() if key not in self.works}
             start = perf_counter()
-            added = {key: (author, unit(self.encoder.encode(text)))
-                     for key, text in incoming.items() if key not in self.works}
+            added = {}
+            for key, (author, text) in pending.items():
+                if progress:
+                    progress(len(added), len(pending))
+                added[key] = (author, unit(self.encoder.encode(text)))
+            if progress:
+                progress(len(added), len(pending))
             extracted = perf_counter()
             if added:
                 works = {**self.works, **added}
                 profiles = self.profiles.copy()
-                profiles[author] = profile([v for a, v in works.values() if a == author])
+                affected = {a: [] for a, _ in added.values()}
+                for a, vector in works.values():
+                    if a in affected:
+                        affected[a].append(vector)
+                profiles.update({a: profile(vectors) for a, vectors in affected.items()})
                 authors, vectors = zip(*works.values())
                 revision = uuid.uuid4().hex
                 save_arrays(self.path, version=self.encoder.version, revision=revision, keys=list(works),
@@ -122,7 +145,7 @@ class Library:
                 self.works, self.profiles = works, profiles
                 self.revision = revision
                 self.classifier = self.balanced_classifier = None
-            return dict(author=author, added=len(added), skipped=len(texts) - len(added),
+            return dict(added=len(added), skipped=total - len(added),
                         extraction_s=extracted-start, update_s=perf_counter()-extracted)
 
     def publish(self, revision, classifier, balanced_classifier):

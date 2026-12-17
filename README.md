@@ -21,7 +21,7 @@ $py = '.\venv\luar-gpu\Scripts\python.exe'
 & $py -m uvicorn attribution.api:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
-The downloader verifies SHA-256 checksums and reuses local files. Omit `--pan18` if you only need the API. The encoder check should print the GPU name, `cuda:0`, a vector shape of `(512,)` and a positive norm. This workflow requires neither PAN20 preprocessing nor training through `src/main.py`.
+The downloader verifies SHA-256 checksums and reuses local files. Include `--pan18` to get `data/pan18.zip` for the benchmark, upload and manual tests. The encoder check should print the GPU name, `cuda:0`, a vector shape of `(512,)` and a positive norm. This workflow requires neither PAN20 preprocessing nor training through `src/main.py`.
 
 To launch from PyCharm, run the `uvicorn` module with arguments `attribution.api:create_app --factory --host 127.0.0.1 --port 8000`. Use a single worker for the local collection. The service has no authentication and is intended for local use.
 
@@ -63,6 +63,79 @@ if ($job.status -eq 'completed') {
         Invoke-RestMethod "$api/predict" -Method Post -ContentType 'application/json' -Body ($query | ConvertTo-Json)
     }
 }
+```
+
+## Run PAN18 jobs in Postman
+
+Import [the PAN18 Postman collection](postman/PAN18.postman_collection.json) and use the desktop app with `baseUrl` set to `http://127.0.0.1:8000`. Send requests individually. Each start request returns HTTP 202 and saves its own job ID in a collection variable. Poll the matching `GET /jobs/{job_id}` request until the status is `completed`. Training, import and benchmarking share a single job slot. Starting another job while one is running returns HTTP 409.
+
+### Generate a benchmark CSV
+
+Send `POST /benchmark` with no body for the full English comparison using the `unequal` protocol and seeds 42–46. The Postman example uses **Body → raw → JSON** with one seed for a quicker run.
+
+```json
+{"protocol": "unequal", "seeds": [42]}
+```
+
+Choose `uniform` for 1, 3 and 5 works per author. Supply 1–10 distinct integer seeds. The benchmark always reads the official `data/pan18.zip`, uses temporary collections and leaves the API's saved authors and classifiers untouched. It runs the same evaluation and CSV aggregation as the CLI.
+
+Job status includes `completed_scenarios` and `total_scenarios`. A completed job returns `generated_at` (local time with UTC offset), `report_path` and `report_url`. Use **Send and Download** on `GET /jobs/{job_id}/report` for a copy. Keep using the job ID in this URL.
+
+The API names each CSV when it finishes writing the report, using the server's local date, time and UTC offset. For example, `output/benchmarks/2026-12-17_20-43-13+0200-pan18-unequal.csv` was generated at 20:43:13 on 17 December 2026 in UTC+02:00. If the same protocol produces a second file in that second, the filename also includes microseconds. After a restart, open saved CSVs on disk because job IDs expire. See the [CSV column guide](reports/README.md) for definitions and a worked example.
+
+### Import the archive into the active collection
+
+For `POST /pan18/import`, choose **Body → form-data** and select `data/pan18.zip` in the required `archive` file field. Omitting the file returns HTTP 422. With just the file, the API adds all English reference works from both splits.
+
+| Key | Type | Default | Options |
+|---|---|---|---|
+| `archive` | File | Required | Upload the original outer ZIP from [Zenodo 3737849](https://zenodo.org/records/3737849), up to 16 MiB. The server checks its SHA-256 and reads it in memory. |
+| `language` | Text | `en` | `en`, `fr`, `it`, `pl`, `sp` or `all` |
+| `split` | Text | `all` | `test`, `train` or `all`. These select the inner archives. Each contains known and unknown texts. |
+| `include_unknown` | Text | `false` | Set to `true` only for a full import using the published ground truth. |
+
+**Keep `include_unknown=false` for manual evaluation.** Enrolling unknown texts makes them part of the profiles and future training data. Repeating the import with `false` does not remove previously enrolled texts. The independent benchmark still uses the official split.
+
+| Scope | Authors | Distinct references | Additional unknown texts |
+|---|---:|---:|---:|
+| English test split | 20 | 139 | 78 |
+| English training split | 20 | 140 | 103 |
+| Both English splits | 40 | 279 | 181 |
+| All languages and splits | 200 | 1,399 | 974 |
+
+The importer identifies repeated authors across problems by their complete sets of reference fingerprints within each language and split. New labels include the split and language, for example `pan18:test:en:candidate00008`. An unambiguous match to an existing profile keeps its local name. The completed job's `aliases` map resolves each original problem label to the name used by the API. For example, `test/en/problem00004/candidate00001` and `test/en/problem00001/candidate00008` identify the same author.
+
+The import extends the persistent collection in one update. It skips existing works, rejects ambiguous assignments and leaves the collection unchanged on failure. During encoding, follow `processed` and `pending_at_start` in the job status. On completion, inspect `added`, `skipped`, `total_authors` and `total_works`, then confirm with `GET /authors`. Cosine prediction is ready immediately. Run `POST /train` after adding works to enable both classifiers. A repeated import that adds nothing preserves both models.
+
+### Prepare files for manual tests
+
+Run the exporter from the repository root. It uses `data/pan18.zip` by default. To use another location, pass the path to the official ZIP as the first argument.
+
+```powershell
+.\venv\luar-gpu\Scripts\python.exe -m attribution.manual_testing
+```
+
+In Git Bash, run [`bash scripts/prepare_pan18.sh`](scripts/prepare_pan18.sh). Both commands use the same exporter. It works offline without starting the API and leaves the active collection untouched.
+
+The exporter creates `data/manual-testing/pan18/` with all 200 authors across five languages and both splits. It groups duplicate candidates using the same rules as the importer. Running it again restores missing files, skips identical files and stops before overwriting a modified file. Git ignores the generated data.
+
+```text
+data/manual-testing/pan18/
+  pan18-test-en-candidate00008/
+    train/known00001.txt
+    test/problem00001-unknown00064.txt
+```
+
+The author folder encodes the archive split, language and candidate. Replace hyphens with colons for the default imported label, for example `pan18:test:en:candidate00008`. Check the import job's `aliases` if you already enrolled authors manually. The two subfolders describe the role of each work in either archive split.
+
+- Use `train/` for `POST /authors` when enrolling manually. It contains the known works.
+- Use `test/` for `POST /predict`. Each file is assigned to its true author using the official ground truth. The filename includes the first problem where that text appeared.
+
+To paste a test file into Postman as **Body → raw → JSON**, copy a complete request with PowerShell. Change only `method` to compare predictions on the same text.
+
+```powershell
+$file = '.\data\manual-testing\pan18\pan18-test-en-candidate00008\test\problem00001-unknown00064.txt'
+@{ text = Get-Content -LiteralPath $file -Raw -Encoding UTF8; method = 'cosine' } | ConvertTo-Json | Set-Clipboard
 ```
 
 ## How the methods work
