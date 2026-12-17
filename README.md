@@ -6,12 +6,44 @@ This is the official repository for the EMNLP 2021 paper ["Learning Universal Au
 LUAR model variations are now available on HuggingFace! They can be found [here](https://huggingface.co/collections/rrivera1849/luar-65133328387d403b2e6f33a2).
 
 ## Installation
-Run the following commands to create an environment and install all the required packages:
+
+### Windows and PyCharm
+
+Install [64-bit Python 3.9](https://www.python.org/downloads/release/python-3913/) to use the pinned dependencies. The default installation uses CPU builds of PyTorch on Windows. This setup can run preprocessing and a short training check on a machine without an NVIDIA GPU. From the repository root in PowerShell, create a fresh virtual environment.
+
+```powershell
+py -3.9 -m venv .venv
+$python = '.\.venv\Scripts\python.exe'
+& $python -m pip install 'pip==24.0'
+& $python -m pip install -r requirements.txt
+& $python -m pip check
+& $python .\src\main.py --help
+```
+
+In PyCharm, select `.venv\Scripts\python.exe` as the interpreter and set the working directory to the repository root. Start training with `--gpus 0 --precision 32`.
+
+### Optional NVIDIA CUDA 12.8 environment
+
+For training on a CUDA 12.8 compatible NVIDIA GPU, create a separate environment and run the project with `--gpus 1`.
+
+```powershell
+py -3.9 -m venv venv\luar-gpu
+$gpuPython = '.\venv\luar-gpu\Scripts\python.exe'
+& $gpuPython -m pip install 'pip==24.0'
+& $gpuPython -m pip install -r requirements-cu128.txt
+& $gpuPython -m pip check
+& $gpuPython -c "import torch; print(torch.__version__); print(torch.cuda.is_available())"
+```
+
+### Linux and macOS
+
+Use Python 3.9 to create the virtual environment and install the default requirements.
+
 ```bash
-python3 -m venv vluar
+python3.9 -m venv vluar
 . ./vluar/bin/activate
-pip3 install -U pip
-pip3 install -r requirements.txt
+python -m pip install 'pip==24.0'
+python -m pip install -r requirements.txt
 ```
 
 ## Downloading the Data and Pre-trained Weights
@@ -24,6 +56,19 @@ Follow the instructions [here](https://git-lfs.github.com) to install git lfs.
 
 ```bash
 ./scripts/download_sbert_weights.sh
+```
+
+In PowerShell, use Git LFS to download the PyTorch weights and leave the other large model exports as pointers.
+
+```powershell
+New-Item -ItemType Directory -Force pretrained_weights | Out-Null
+$env:GIT_LFS_SKIP_SMUDGE = '1'
+try {
+    git clone https://huggingface.co/sentence-transformers/paraphrase-distilroberta-base-v1 pretrained_weights/paraphrase-distilroberta-base-v1
+} finally {
+    Remove-Item Env:GIT_LFS_SKIP_SMUDGE
+}
+git -C pretrained_weights/paraphrase-distilroberta-base-v1 lfs pull --include='pytorch_model.bin'
 ```
 
 ### Reddit
@@ -46,10 +91,26 @@ The amazon data must be requested from [here](https://nijianmo.github.io/amazon/
 
 ### Fanfiction
 
-The fanfiction data must be requested from [here](https://zenodo.org/record/3724096#.YT942y1h1pQ). Once the data has been downloaded, place the data.jsonl and truth.jsonl files from the large dataset under "./data/pan_paragraph". Then, run the following command to pre-process the data:
+Download the [PAN20 Authorship Verification dataset](https://zenodo.org/records/3724096). Use the large archive to reproduce the paper and the small archive for an initial run. Extract the archive and place the text and truth JSONL files at `data/pan_paragraph/data.jsonl` and `data/pan_paragraph/truth.jsonl`, respectively.
+
+PAN preprocessing runs on the CPU in both the CPU and CUDA environments. It reads the JSONL files and uses spaCy's rule-based English sentence splitter. `--num_workers` sets the number of CPU worker processes. GPU selection with `--gpus 1` applies to LUAR training and evaluation through `src/main.py`.
 
 ```bash
 ./scripts/preprocess_fanfiction_data.sh
+```
+
+In PowerShell, use the Python interpreter created above.
+
+```powershell
+& $python .\scripts\preprocess_pan_into_paragraphs.py .\data\pan_paragraph\data.jsonl .\data\pan_paragraph\truth.jsonl --num_workers 2
+```
+
+The script writes `train_raw.jsonl`, `queries_raw.jsonl`, and `targets_raw.jsonl` to `data/pan_paragraph/`. Reuse these files for subsequent training and evaluation runs, including after switching between CPU and GPU environments. Rerun preprocessing when the input dataset or preprocessing logic changes, or when the output files need to be regenerated.
+
+Once the SBERT weights are available, run a one-epoch CPU check on 20 authors.
+
+```powershell
+& $python .\src\main.py --dataset_name pan_paragraph --do_learn --gpus 0 --precision 32 --num_workers 0 --batch_size 2 --num_epoch 1 --period 1 --sanity 20 --experiment_id pan_cpu_test
 ```
 
 ## Path Configuration

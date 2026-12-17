@@ -6,6 +6,7 @@
 import glob
 import os
 import random
+from argparse import Namespace
 
 import numpy as np
 import pytorch_lightning as pt
@@ -59,7 +60,12 @@ def main(params):
         resume_from_checkpoint = glob.glob(path)[-1]
         print("Checkpoint: {}".format(resume_from_checkpoint))
 
-        checkpoint = torch.load(resume_from_checkpoint)
+        if hasattr(torch.serialization, 'safe_globals'):
+            # Lightning stores the parsed arguments alongside the model state.
+            with torch.serialization.safe_globals([Namespace]):
+                checkpoint = torch.load(resume_from_checkpoint, map_location='cpu', weights_only=True)
+        else:
+            checkpoint = torch.load(resume_from_checkpoint, map_location='cpu')
         model.load_state_dict(checkpoint['state_dict'], strict=False)
 
     logger = TensorBoardLogger(experiment_dir, name=params.log_dirname, version=params.version)

@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from collections import defaultdict
-import pickle5 as pickle
+import pickle
 import json
 import numpy as np
 import sentencepiece as spm

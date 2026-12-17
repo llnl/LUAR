@@ -1,3 +1,6 @@
+data
+pretrained_weights
+output
 *.out
 .DS_Store
 
