@@ -12,9 +12,9 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from attribution.api import create_app
+from attribution.benchmark_jobs import publish_report
 from attribution.core import METHODS, Library
 from attribution.pan18 import Catalog, Problem
-from attribution.pan18_jobs import publish_report
 
 
 class Stub:
@@ -92,9 +92,43 @@ class Pan18ApiTests(unittest.TestCase):
         self.assertEqual(self.library.revision, revision)
         self.assertEqual(len(Library(Stub(), self.library.folder).works), 1)
 
+    def test_benchmark_requires_explicit_settings(self):
+        self.assertEqual(self.client.post("/benchmark").status_code, 422)
+        pan18 = dict(dataset="pan18", protocol="uniform")
+        pan20 = dict(dataset="pan20", protocol="both", sizes=[5])
+        invalid = [{}, {"dataset": "pan18"}, {"protocol": "uniform"},
+                   dict(pan18, protocol="invalid"), dict(pan18, sizes=[5]), dict(pan18, sizes=None),
+                   dict(dataset="pan20", protocol="uniform"), dict(dataset="pan20", sizes=[5]),
+                   dict(pan20, dataset="other"), dict(pan20, protocol="other")]
+        invalid.extend(dict(pan20, sizes=s) for s in (None, [], [0], [1], [5, 5], [-5], ["5"], [5.0]))
+        for base in (pan18, pan20):
+            invalid.extend(dict(base, seeds=s) for s in (
+                None, [], [1, 1], ["42"], [True], list(range(11)), 42))
+            invalid.extend({**base, key: 1} for key in ("seed", "seed_count", "repeats", "output"))
+        for body in invalid:
+            with self.subTest(body=body):
+                self.assertEqual(self.client.post("/benchmark", json=body).status_code, 422)
+
+    def test_benchmark_schema_distinguishes_datasets(self):
+        doc = self.client.get("/openapi.json").json()
+        body = doc["paths"]["/benchmark"]["post"]["requestBody"]
+        self.assertTrue(body["required"])
+        content = body["content"]["application/json"]
+        self.assertNotIn("examples", content)
+        discriminator = content["schema"]["discriminator"]
+        self.assertEqual(discriminator["propertyName"], "dataset")
+        for dataset in ("pan18", "pan20"):
+            name = discriminator["mapping"][dataset].split("/")[-1]
+            schema = doc["components"]["schemas"][name]
+            required = {"dataset", "protocol"}
+            if dataset == "pan20":
+                required.add("sizes")
+            else:
+                self.assertNotIn("sizes", schema["properties"])
+            self.assertEqual(set(schema["required"]), required)
+            self.assertEqual(schema["properties"]["protocol"]["enum"], ["uniform", "unequal", "both"])
+
     def test_input_validation(self):
-        for body in ({"seeds": []}, {"seeds": [1, 1]}, {"protocol": "invalid"}, {"output": "x"}):
-            self.assertEqual(self.client.post("/benchmark", json=body).status_code, 422)
         missing = self.client.post("/pan18/import")
         self.assertEqual(missing.status_code, 422)
         self.assertEqual(missing.json()["detail"][0]["loc"], ["body", "archive"])
@@ -104,7 +138,8 @@ class Pan18ApiTests(unittest.TestCase):
                          .status_code, 422)
         self.assertEqual(self.client.get("/jobs/unknown/report").status_code, 404)
         self.archive.unlink()
-        self.assertEqual(self.client.post("/benchmark").status_code, 404)
+        self.assertEqual(self.client.post("/benchmark", json={"dataset": "pan18",
+                                                            "protocol": "uniform"}).status_code, 404)
         self.assertEqual(self.client.post("/pan18/import").status_code, 422)
 
     def test_report_local_time_and_same_second_collision(self):
@@ -114,9 +149,9 @@ class Pan18ApiTests(unittest.TestCase):
         first = self.reports / "2026-12-17_23-59-59-0330-pan18-unequal.csv"
         first.write_bytes(b"original")
         local = datetime.fromisoformat("2026-12-17T23:59:59.123456-03:30")
-        with patch("attribution.pan18_jobs.datetime") as clock:
+        with patch("attribution.benchmark_jobs.datetime") as clock:
             clock.now.return_value.astimezone.return_value = local
-            generated, path = publish_report(temporary, self.reports, "unequal")
+            generated, path = publish_report(temporary, self.reports, "pan18", "unequal")
             clock.now.assert_called_once_with(timezone.utc)
             clock.now.return_value.astimezone.assert_called_once_with()
         self.assertEqual(generated.isoformat(), local.isoformat())
@@ -140,9 +175,10 @@ class Pan18ApiTests(unittest.TestCase):
                         **{method: dict(all=scores, new=scores) for method in METHODS})
 
         problems = [Problem(str(i), {}, [], [], {}) for i in range(4)]
-        with patch("attribution.pan18_jobs.load_problems", return_value=problems), \
+        with patch("attribution.benchmark_jobs.load_problems", return_value=problems) as loader, \
                 patch("attribution.benchmark.evaluate", side_effect=evaluate):
-            response = self.client.post("/benchmark")
+            body = dict(dataset="pan18", protocol="unequal")
+            response = self.client.post("/benchmark", json=dict(body, seeds=list(range(42, 47))))
             try:
                 self.assertTrue(started.wait(5))
                 self.assertEqual(self.client.post("/pan18/import", files=self.upload).status_code, 409)
@@ -162,7 +198,8 @@ class Pan18ApiTests(unittest.TestCase):
             self.assertEqual(report.content, Path(job["report_path"]).read_bytes())
             self.assertTrue(report.headers["content-type"].startswith("text/csv"))
             self.assertEqual(len(list(csv.DictReader(StringIO(report.text)))), 72)
-            quick = self.wait(self.client.post("/benchmark", json={"protocol": "uniform", "seeds": [7]}))
+            quick = self.wait(self.client.post("/benchmark", json=dict(body, protocol="uniform", seeds=[0])))
+            self.assertEqual(loader.call_args.args[1], 0)
             self.assertEqual(quick["completed_scenarios"], 12)
             generated = datetime.fromisoformat(quick["generated_at"])
             self.assertEqual(Path(quick["report_path"]).name,
@@ -173,7 +210,16 @@ class Pan18ApiTests(unittest.TestCase):
             self.client = TestClient(create_app(self.library, archive_path=self.archive,
                                                 report_dir=self.reports))
             self.addCleanup(self.client.close)
-            resumed = self.wait(self.client.post("/benchmark", json={"seeds": [42]}))
+            resumed = self.wait(self.client.post("/benchmark", json=dict(body, protocol="both")))
+            self.assertIsNone(resumed["seeds"])
+            self.assertIsNone(loader.call_args.args[1])
+            self.assertEqual(resumed["total_scenarios"], 24)
+            self.assertEqual(resumed["completed_scenarios"], 24)
+            csv_text = self.client.get(resumed["report_url"]).text
+            samples = [r for r in csv.DictReader(StringIO(csv_text)) if r["seed"] == ""]
+            self.assertCountEqual([(r["scenario"], r["method"]) for r in samples],
+                                  [(s, m) for s in ("1", "3", "5", "extra_4", "mixed_1_5",
+                                                    "new_1_old_5") for m in METHODS])
             self.assertNotEqual(resumed["report_path"], job["report_path"])
             self.assertEqual(len(list(self.reports.glob("*.csv"))), 3)
             self.assertEqual(Path(job["report_path"]).read_bytes(), report.content)

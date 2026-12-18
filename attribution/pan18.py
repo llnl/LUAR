@@ -36,7 +36,7 @@ def _read_problem(archive, root, name, seed, *, all_references=False):
     info = json.loads(archive.read(folder + "problem-info.json"))
     truth = json.loads(archive.read(folder + "ground-truth.json"))["ground_truth"]
     authors = sorted(row["author-name"] for row in info["candidate-authors"])
-    rng = Random(f"{seed}/{name}")
+    rng = Random() if seed is None else Random(f"{seed}/{name}")
     if not authors or len(set(authors)) != len(authors):
         raise ValueError(f"{name}: missing or duplicate candidate authors")
     newcomers = [] if all_references else sorted(rng.sample(authors, max(1, round(len(authors) / 5))))
@@ -86,11 +86,14 @@ def _read_problem(archive, root, name, seed, *, all_references=False):
     tests = [(labels[path], read_work(path, labels[path], "test")) for path in test_paths]
     manifest = dict(archive=root + ".zip", name=name, seed=seed, newcomers=newcomers,
                     references=selected, tests=labels, duplicates=duplicates)
+    if seed is None and not all_references:
+        # Both rotating scenarios must use the same assignment within one problem.
+        manifest["rotation_offset"] = rng.randrange(5)
     return Problem(name, references, tests, newcomers, manifest)
 
 
-def load_problems(path, seed=42) -> list[Problem]:
-    """Keep author IDs scoped to their problem. References are ordered for 1/3/5."""
+def load_problems(path, seed=None) -> list[Problem]:
+    """Sample per problem from fresh randomness unless an explicit seed is supplied."""
     root = ROOTS["test"]
     with ZipFile(path) as bundle:
         inner = bundle.read(root + ".zip")

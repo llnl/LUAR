@@ -29,6 +29,8 @@ def write_report(inputs, output):
 
 
 def write_summary(reports, output):
+    if len(reports) > 1 and any(r["seed"] is None for r in reports):
+        raise ValueError("An unseeded run must be reported separately")
     reports = sorted(reports, key=lambda r: r["seed"])
     if len({r["seed"] for r in reports}) != len(reports):
         raise ValueError("Duplicate seed")

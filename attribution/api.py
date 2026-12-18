@@ -3,17 +3,19 @@ from collections import Counter
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import List, Literal, Optional, Union
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field, StrictInt, StrictStr
+from pydantic import BaseModel, Field, StrictInt, StrictStr, conint, validator
 
 from .benchmark import PROTOCOLS
+from .benchmark_jobs import benchmark_pan18, benchmark_pan20
 from .core import Conflict, Library
 from .download import PAN18_HASH
 from .jobs import Jobs
-from .pan18_jobs import benchmark_pan18, import_pan18
+from .pan18_jobs import import_pan18
+from .scalability import PAN20_PROTOCOLS
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 16 * 1024 * 1024
@@ -25,12 +27,29 @@ class Query(BaseModel):
 
 
 class BenchmarkRequest(BaseModel):
-    protocol: Literal["uniform", "unequal"] = "unequal"
-    seeds: List[StrictInt] = Field(default_factory=lambda: list(range(42, 47)),
-                                   min_items=1, max_items=10, unique_items=True)
+    protocol: Literal["uniform", "unequal", "both"]
+    seeds: Optional[List[StrictInt]] = Field(
+        None, min_items=1, max_items=10, unique_items=True,
+        description="Omit for one random sample, or provide distinct integer seeds.")
+
+    @validator("seeds")
+    def check_seeds(cls, value):
+        if value is None:
+            raise ValueError("Omit seeds for a random sample")
+        return value
 
     class Config:
         extra = "forbid"
+
+
+class Pan18Benchmark(BenchmarkRequest):
+    dataset: Literal["pan18"]
+
+
+class Pan20Benchmark(BenchmarkRequest):
+    dataset: Literal["pan20"]
+    sizes: List[conint(strict=True, gt=0, multiple_of=5)] = Field(
+        ..., min_items=1, unique_items=True)
 
 
 def read_archive(stream):
@@ -44,12 +63,13 @@ def read_archive(stream):
 
 
 def create_app(library=None, *, archive_path=Path("data/pan18.zip"),
+               pan20_dir=Path("data/pan_paragraph"), pan20_cache=Path("output/pan20/embeddings.npz"),
                report_dir=Path("output/benchmarks")):
     if library is None:
         from .encoder import Encoder
         library = Library(Encoder())
     jobs = Jobs(library)
-    app = FastAPI(title="LUAR Author Attribution", version="1.2")
+    app = FastAPI(title="LUAR Author Attribution", version="2.0")
 
     @app.exception_handler(Conflict)
     async def conflict(request, exc):
@@ -89,18 +109,24 @@ def create_app(library=None, *, archive_path=Path("data/pan18.zip"),
         return jobs.start()
 
     @app.post("/benchmark", status_code=202)
-    def benchmark(request: Optional[BenchmarkRequest] = None):
-        """Benchmark the English PAN18 test problems in temporary collections."""
-        options = request or BenchmarkRequest()
-        if not archive_path.is_file():
-            raise HTTPException(404, "Run python -m attribution.download --pan18 first")
-        with archive_path.open("rb") as stream:
-            archive = read_archive(stream)
-        operation = partial(benchmark_pan18, jobs, archive, options.protocol, options.seeds,
-                            report_dir)
-        return jobs.submit("benchmark", operation, protocol=options.protocol, seeds=options.seeds,
-                           completed_scenarios=0,
-                           total_scenarios=4 * len(PROTOCOLS[options.protocol]) * len(options.seeds))
+    def benchmark(request: Union[Pan18Benchmark, Pan20Benchmark] = Body(..., discriminator="dataset")):
+        """Run PAN18 or PAN20 in temporary collections. Omit seeds for one random sample."""
+        seeds = request.seeds if request.seeds is not None else [None]
+        if isinstance(request, Pan18Benchmark):
+            if not archive_path.is_file():
+                raise HTTPException(404, "Run python -m attribution.download --pan18 first")
+            with archive_path.open("rb") as stream:
+                archive = read_archive(stream)
+            operation = partial(benchmark_pan18, jobs, archive, request.protocol, seeds, report_dir)
+            count = 4 * len(PROTOCOLS[request.protocol])
+        else:
+            if not all((pan20_dir / name).is_file() for name in ("data.jsonl", "truth.jsonl")):
+                raise HTTPException(404, "PAN20 requires local data.jsonl and truth.jsonl")
+            operation = partial(benchmark_pan20, jobs, pan20_dir, pan20_cache, request.protocol,
+                                request.sizes, seeds, report_dir)
+            count = len(request.sizes) * len(PAN20_PROTOCOLS[request.protocol])
+        return jobs.submit("benchmark", operation, **request.dict(), completed_scenarios=0,
+                           total_scenarios=count * len(seeds))
 
     @app.post("/pan18/import", status_code=202)
     def load_pan18(archive: UploadFile = File(...),

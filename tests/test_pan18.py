@@ -4,7 +4,7 @@ import unittest
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 from zipfile import ZipFile
 
 from attribution.manual_testing import export_pan18
@@ -139,10 +139,26 @@ class ManualTestingTests(unittest.TestCase):
 
 
 class Pan18Test(unittest.TestCase):
+    def test_unseeded_draw_uses_fresh_randomness_and_records_one_rotation_per_problem(self):
+        with patch("attribution.pan18.Random") as random:
+            rng = random.return_value
+            rng.sample.side_effect = lambda items, count: items[:count]
+            rng.randrange.side_effect = [3, 0, 4, 1]
+            problems = load_problems(bundle())
+        self.assertEqual(random.call_args_list, [call()] * 4)
+        self.assertEqual(rng.randrange.call_args_list, [call(5)] * 4)
+        self.assertTrue(all(p.manifest["seed"] is None for p in problems))
+        self.assertEqual([p.manifest["rotation_offset"] for p in problems], [3, 0, 4, 1])
+
     def test_seeded_references_and_fixed_official_tests(self):
-        problems = load_problems(bundle())
+        problems = load_problems(bundle(), seed=42)
         self.assertEqual(len(problems), 4)
-        self.assertEqual(problems, load_problems(bundle(), seed=42))
+        for seed in (0, 42):
+            first = load_problems(bundle(), seed=seed)
+            self.assertEqual(first, load_problems(bundle(), seed=seed))
+            for problem in first:
+                self.assertEqual(problem.manifest["seed"], seed)
+                self.assertNotIn("rotation_offset", problem.manifest)
         other_seed = load_problems(bundle(), seed=7)
         self.assertNotEqual(problems[0].references, other_seed[0].references)
         for problem, other in zip(problems, other_seed):

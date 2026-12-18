@@ -1,7 +1,7 @@
 {
   "info": {
-    "name": "LUAR · PAN18",
-    "description": "Send requests manually, one job at a time. Each successful start request saves its job ID in a separate collection variable. Repeat the corresponding status request until the job completes. Benchmarking uses temporary collections. Importing extends the active persistent collection.",
+    "name": "LUAR · PAN18 and PAN20",
+    "description": "Send requests manually, one job at a time. Choose one benchmark example, then use the shared status and download requests. Both datasets use temporary benchmark collections. PAN18 import extends the active persistent collection. Import and training keep separate job IDs.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -12,32 +12,92 @@
   ],
   "item": [
     {
-      "name": "Benchmark and download",
+      "name": "Benchmark PAN18 or PAN20",
+      "description": "Choose pan18 or pan20 and a protocol (uniform, unequal or both). Only PAN20 requires sizes, a list of distinct positive multiples of five. The only optional field is seeds, a list of 1 to 10 distinct integers. Omit seeds for one random selection. Starting another benchmark clears the previous job ID, even if the request fails.",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.request.method === 'POST') {",
+              "  pm.collectionVariables.set('benchmarkJobId', '');",
+              "} else if (!pm.collectionVariables.get('benchmarkJobId')) {",
+              "  console.warn('Start a benchmark successfully before checking its status or downloading its report.');",
+              "  pm.execution.skipRequest();",
+              "}"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.request.method === 'POST' && pm.response.code === 202) {",
+              "  const id = pm.response.json().id;",
+              "  if (id) pm.collectionVariables.set('benchmarkJobId', id);",
+              "}"
+            ]
+          }
+        }
+      ],
       "item": [
         {
-          "name": "1. Start PAN18 benchmark",
+          "name": "1A. PAN18 · unequal references, fixed selection",
           "request": {
             "method": "POST",
             "url": "{{baseUrl}}/benchmark",
-            "description": "Run a single seed with unequal reference counts. Choose Body > none for the default five seeds (42 through 46). The protocol can be unequal or uniform.",
+            "description": "Run the unequal PAN18 protocol with a reproducible selection. To reproduce the five benchmark runs, set seeds to [42, 43, 44, 45, 46].",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"protocol\": \"unequal\",\n  \"seeds\": [42]\n}",
+              "raw": "{\n  \"dataset\": \"pan18\",\n  \"protocol\": \"unequal\",\n  \"seeds\": [42]\n}",
               "options": { "raw": { "language": "json" } }
             }
-          },
-          "event": [{
-            "listen": "test",
-            "script": {
-              "type": "text/javascript",
-              "exec": [
-                "if (pm.response.code === 202) {",
-                "  pm.collectionVariables.set('benchmarkJobId', pm.response.json().id);",
-                "}"
-              ]
+          }
+        },
+        {
+          "name": "1B. PAN18 · both protocols, random selection",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/benchmark",
+            "description": "Run uniform and unequal on the same random selection. The shared three-reference control runs once per problem, giving six distinct scenarios. Choose uniform for only 1, 3 and 5 references.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dataset\": \"pan18\",\n  \"protocol\": \"both\"\n}",
+              "options": { "raw": { "language": "json" } }
             }
-          }]
+          }
+        },
+        {
+          "name": "1C. PAN20 · 50 to 1,000 authors, fixed selection",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/benchmark",
+            "description": "Compare the uniform and unequal protocols at four candidate pool sizes. For PAN20, unequal uses the mixed_1_5 distribution, with one to five reference excerpts per author.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dataset\": \"pan20\",\n  \"protocol\": \"both\",\n  \"sizes\": [50, 100, 500, 1000],\n  \"seeds\": [42]\n}",
+              "options": { "raw": { "language": "json" } }
+            }
+          }
+        },
+        {
+          "name": "1D. PAN20 · quick check with 50 random authors",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/benchmark",
+            "description": "Run one random selection at the smallest example size. PAN20 accepts uniform, unequal or both.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dataset\": \"pan20\",\n  \"protocol\": \"uniform\",\n  \"sizes\": [50]\n}",
+              "options": { "raw": { "language": "json" } }
+            }
+          }
         },
         {
           "name": "2. Check benchmark status",

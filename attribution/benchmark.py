@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from statistics import mean
 from time import perf_counter, sleep
@@ -18,6 +19,8 @@ PROTOCOLS = {
     "uniform": (1, 3, 5),
     "unequal": (3, "extra_4", "mixed_1_5", "new_1_old_5"),
 }
+# Both protocols use the same three-reference control on the same sample.
+PROTOCOLS["both"] = tuple(dict.fromkeys(PROTOCOLS["uniform"] + PROTOCOLS["unequal"]))
 
 
 class TimedCache:
@@ -48,14 +51,15 @@ def metrics(expected, ranked, labels):
 
 
 def reference_counts(problem, scenario):
-    """Assign counts without consulting test labels. Rotate assignments over five seeds."""
+    """Assign counts without consulting test labels, sharing one offset per problem."""
     authors = sorted(problem.references)
     if scenario in (1, 3, 5):
         return dict.fromkeys(authors, scenario)
     if scenario == "new_1_old_5":
         return {a: 1 if a in problem.newcomers else 5 for a in authors}
     # Seed 42 starts with candidate00001, matching the five-author Postman example.
-    offset = (problem.manifest["seed"] - 42) % 5
+    seed = problem.manifest["seed"]
+    offset = problem.manifest["rotation_offset"] if seed is None else (seed - 42) % 5
     counts = {"extra_4": (4, 3, 3, 3, 3), "mixed_1_5": (1, 2, 3, 4, 5)}[scenario]
     return {a: counts[(i - offset) % 5] for i, a in enumerate(authors)}
 
@@ -133,14 +137,21 @@ def run_scenarios(problems, protocol, cache, progress, deadline=None):
     return results
 
 
+def default_output(protocol, seed):
+    if seed is not None:
+        return Path(f"output/pan18-{protocol}-{seed}.json")
+    local_time = datetime.now().astimezone()
+    return Path(f"output/{local_time:%Y-%m-%d_%H-%M-%S.%f%z}-pan18-{protocol}.json")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, default=Path("data/pan18.zip"))
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--protocol", choices=PROTOCOLS, default="uniform")
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--protocol", choices=PROTOCOLS, required=True)
+    parser.add_argument("--seed", type=int, help="Reproduce a specific draw instead of sampling afresh.")
     args = parser.parse_args()
-    output = args.output or Path(f"output/pan18-{args.protocol}-{args.seed}.json")
+    output = args.output or default_output(args.protocol, args.seed)
     problems = load_problems(args.archive, args.seed)
     import torch
     import sklearn
@@ -158,7 +169,9 @@ def main():
                   sklearn=sklearn.__version__, numpy=np.__version__, encodings=len(cache.vectors),
                   manifest=[p.manifest for p in problems], results=results, summary=summary)
     output.parent.mkdir(exist_ok=True, parents=True)
-    output.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    mode = "x" if args.output is None and args.seed is None else "w"
+    with output.open(mode, encoding="utf-8") as stream:
+        json.dump(report, stream, indent=2)
     print("scenario    method            F1    top1  top3  newF1 new1  new3  add(s)")
     for row in summary:
         scores = [row[g+"_"+m] for g in ("all", "new") for m in ("macro_f1", "top1", "top3")]

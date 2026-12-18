@@ -28,7 +28,7 @@ class GpuTest(unittest.TestCase):
         from attribution.encoder import Encoder
         encoder = Encoder()
         self.assertTrue(encoder.linear.weight.is_cuda)
-        problem = load_problems("data/pan18.zip")[-1]
+        problem = load_problems("data/pan18.zip", seed=42)[-1]
         with tempfile.TemporaryDirectory() as folder:
             with TestClient(create_app(Library(encoder, folder))) as client:
                 self.assertEqual(client.get("/docs").status_code, 200)

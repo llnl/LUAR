@@ -6,7 +6,7 @@ This fork ranks up to three likely authors of an English text from a collection 
 
 - **Upstream code.** This fork preserves the history of [LLNL/LUAR](https://github.com/LLNL/LUAR/tree/c0320eafb0a7685367ca00c12ecf5015d7e6daf3) through `c0320ea` and the Windows, CUDA and PAN20 setup in `691f870`. It reuses [SelfAttention](src/models/layers.py) directly and follows the [original LUAR architecture](src/models/transformer.py). The [upstream documentation](#learning-universal-authorship-representations) follows this guide.
 - **Pretrained model.** The [encoder adapter](attribution/encoder.py) uses [rrivera1849/LUAR-CRUD](https://huggingface.co/rrivera1849/LUAR-CRUD) at revision `27c903cfaaa8d8f8dc40df42b21e3aa96bfdc4ab`. It loads safetensors weights into the existing Transformers version with strict parameter checks. The encoder stays frozen throughout training and evaluation.
-- **New contributions.** The [attribution package](attribution/) adds incremental enrollment, persistent embeddings and profiles, two retrainable classifiers, a FastAPI service and a reproducible PAN18 benchmark. The repository includes [tests](tests/) and [benchmark results](reports/).
+- **New contributions.** The [attribution package](attribution/) adds incremental enrollment, persistent embeddings and profiles, two retrainable classifiers, a FastAPI service, a PAN18 benchmark and a PAN20 scalability study. The repository includes [tests](tests/) and [benchmark results](reports/).
 
 ## Run on Windows with PyCharm
 
@@ -65,19 +65,48 @@ if ($job.status -eq 'completed') {
 }
 ```
 
-## Run PAN18 jobs in Postman
+## Run benchmarks and PAN18 imports in Postman
 
-Import [the PAN18 Postman collection](postman/PAN18.postman_collection.json) and use the desktop app with `baseUrl` set to `http://127.0.0.1:8000`. Send requests individually. Each start request returns HTTP 202 and saves its own job ID in a collection variable. Poll the matching `GET /jobs/{job_id}` request until the status is `completed`. Training, import and benchmarking share a single job slot. Starting another job while one is running returns HTTP 409.
+Import the [PAN18 and PAN20 Postman collection](postman/PAN18.postman_collection.json) and set `baseUrl` to `http://127.0.0.1:8000`. Restart the API after updating the code. In **Benchmark PAN18 or PAN20**, send one start request (1A–1D), poll **2. Check benchmark status** until `completed`, then send **3. Download CSV report**. The collection saves the job ID from HTTP 202. Training, import and benchmarking share a single job slot. Starting another job while one is running returns HTTP 409.
 
 ### Generate a benchmark CSV
 
-Send `POST /benchmark` with no body for the full English comparison using the `unequal` protocol and seeds 42–46. The Postman example uses **Body → raw → JSON** with one seed for a quicker run.
+Send `POST /benchmark` with **Body → raw → JSON**. The API requires `dataset` and `protocol` in every request. PAN20 also requires `sizes`. A missing body, missing required fields, unsupported options or extra fields return HTTP 422.
+
+Both datasets accept `uniform`, `unequal` and `both`. Use `both` for a single report comparing the two protocols on one shared sample, even without explicit seeds.
+
+| Dataset | Required protocol | Sizes | Local input |
+|---|---|---|---|
+| `pan18` | `uniform` runs 1, 3 and 5 works per author. `unequal` runs the four scenarios in the [PAN18 comparison](#unequal-reference-counts-on-an-rtx-5070). `both` runs six distinct scenarios, counting the shared three-work control once. | Omit this field. PAN18 defines four candidate pools. | `data/pan18.zip` |
+| `pan20` | `uniform` uses three references each. `unequal` uses the rotating counts 1–5 (`mixed_1_5`). `both` compares these on the same queries. | Supply a nonempty array of distinct positive multiples of five. | `data/pan_paragraph/data.jsonl` and `truth.jsonl` |
+
+**Sampling.** Omit `seeds` to draw one fresh sample without a fixed seed. The job then shows `"seeds": null` and the CSV sample rows have an empty `seed` cell. To reproduce an experiment, provide 1–10 distinct integers in `seeds`, including zero if desired. An empty list or explicit `null` is invalid. The API rejects `seed`, `seed_count` and `repeats`. Each sample is shared by the three methods.
+
+For a random PAN18 comparison, keep the official test cases and resample the reference selection, newcomers and any rotating count assignments. The six scenarios across four problems give 24 evaluations.
 
 ```json
-{"protocol": "unequal", "seeds": [42]}
+{"dataset": "pan18", "protocol": "both"}
 ```
 
-Choose `uniform` for 1, 3 and 5 works per author. Supply 1–10 distinct integer seeds. The benchmark always reads the official `data/pan18.zip`, uses temporary collections and leaves the API's saved authors and classifiers untouched. It runs the same evaluation and CSV aggregation as the CLI.
+To reproduce the archived PAN18 comparison, supply the five original seeds.
+
+```json
+{"dataset": "pan18", "protocol": "unequal", "seeds": [42, 43, 44, 45, 46]}
+```
+
+For a random PAN20 sample of 50 authors, the service chooses authors, references and held-out queries from the local pairs.
+
+```json
+{"dataset": "pan20", "protocol": "uniform", "sizes": [50]}
+```
+
+To reproduce the PAN20 scalability report, request both scenarios and the original seed.
+
+```json
+{"dataset": "pan20", "protocol": "both", "sizes": [50, 100, 500, 1000], "seeds": [42]}
+```
+
+PAN20 indexes the local files once per job. It reuses matching CLI embeddings from `output/pan20/embeddings.npz` and encodes missing excerpts. A new random sample can therefore take longer. The job reports `stage`, `current_seed`, `processed` and `pending_at_start` during encoding. If a requested size cannot be filled, the API reports a failed job with the eligible count. Both datasets use temporary collections and leave saved authors and classifiers untouched.
 
 Job status includes `completed_scenarios` and `total_scenarios`. A completed job returns `generated_at` (local time with UTC offset), `report_path` and `report_url`. Use **Send and Download** on `GET /jobs/{job_id}/report` for a copy. Keep using the job ID in this URL.
 
@@ -162,7 +191,7 @@ $py = '.\venv\luar-gpu\Scripts\python.exe'
 & $py -m attribution.benchmark --protocol unequal --seed 42
 ```
 
-The resulting `output/pan18-unequal-42.json` records the archive checksum, ordered reference filenames, the count used for each author, newcomers, duplicate files, timings and per-test rankings. Use the first indicated number of files from each author's list. To reproduce the five-seed comparison, run the remaining seeds and aggregate the reports.
+The CLI requires `--protocol`. Omit `--seed` for one random draw saved in a timestamped JSON file. The command above produces `output/pan18-unequal-42.json` with the archive checksum, ordered reference filenames, the count used for each author, newcomers, duplicate files, timings and per-test rankings. Use the first indicated number of files from each author's list. To reproduce the five-seed comparison, run the remaining seeds and aggregate the reports.
 
 ```powershell
 foreach ($seed in 43..46) {
@@ -196,7 +225,7 @@ The mixed scenario uses the same total number of reference works as the control.
 
 ### Original uniform baseline
 
-The [original two-method report](reports/pan18.csv) and table below preserve the baseline from commit `691169e`. Scores are percentages averaged over seeds 42–46. Its timings include a single classifier per job. To run all three methods with 1, 3 and 5 works per author, use `--protocol uniform` (the default) and aggregate the corresponding `output/pan18-uniform-<seed>.json` files separately. The two classifiers give identical rankings with equal counts.
+The [original two-method report](reports/pan18.csv) and table below preserve the baseline from commit `691169e`. Scores are percentages averaged over seeds 42–46. Its timings include a single classifier per job. To run all three methods with 1, 3 and 5 works per author, use `--protocol uniform` and aggregate the corresponding `output/pan18-uniform-<seed>.json` files separately. The two classifiers give identical rankings with equal counts.
 
 | Works per author | Method | Macro-F1 | Top-1 | Top-3 | New macro-F1 | New top-1 | New top-3 | Enrollment (s) |
 |---:|:---|---:|---:|---:|---:|---:|---:|---:|
@@ -210,6 +239,46 @@ The [original two-method report](reports/pan18.csv) and table below preserve the
 **When is retraining worthwhile?** With one reference per author, logistic regression improved mean top-1 accuracy by 9.1 percentage points and top-3 by 7.1 points. With three or five references, cosine profiles gave higher overall macro-F1 and top-3 accuracy and faster enrollment. Logistic regression still led on overall top-1 by 2.6 and 1.5 points respectively. With three references, that top-1 advantage did not hold for new authors.
 
 Extraction averaged 71, 215 and 351 ms for the three scenarios. Fitting took 7.6, 9.5 and 11.2 ms. The full job added about 0.81 seconds. These results cover equal numbers of reference works per author.
+
+## Reproduce the PAN20 scalability benchmark
+
+The [scalability benchmark](attribution/scalability.py) turns local PAN20 authorship verification pairs into a closed-set attribution experiment. It uses the original `data/pan_paragraph/data.jsonl` and `truth.jsonl` files from the large training set. Skip the paragraph preprocessing step for this experiment. Run from the repository root with the same LUAR checkpoint as the API.
+
+```powershell
+.\venv\luar-gpu\Scripts\python.exe -m attribution.scalability --protocol both --sizes 50 100 500 1000 --seed 42
+```
+
+For a smaller run, pass `--sizes 50 100`. The command accepts positive multiples of five and skips sizes with too few eligible authors. Use `--data` for another input folder or `--output` to select a separate report and cache directory. It leaves the API collection untouched.
+
+The CLI requires `--protocol uniform`, `--protocol unequal` or `--protocol both` and explicit `--sizes`. Omit `--seed` for fresh sampling. The same explicit seed and input files reproduce the order of authors and excerpts, including the reference and test split. The API accepts a list of seeds in a single request. The CLI runs one sample per invocation.
+
+### Sampling and interpretation
+
+1. The [loader](attribution/pan20.py) validates paired rows and indexes byte offsets across the full corpus. It shuffles candidates and excerpts deterministically before selecting authors. Larger pools retain every smaller pool's authors, texts and assignments.
+2. Each eligible author has five candidate references and two held-out queries. Normalized duplicate texts are excluded globally. Within each author the selector rejects excerpts sharing any sequence of ten consecutive lowercased whitespace-separated words. It reserves entire fandoms for testing before LUAR chunking. PAN20 has no original story IDs, so these checks reduce overlap without guaranteeing independent works. The sample favors authors with enough material across fandoms.
+3. In `uniform`, everyone has three references. In `mixed_1_5`, successive groups of five authors receive one through five references. Both scenarios use three references per author on average and identical tests. All three methods rank the same candidates for each query. The `fixed_top1` column also follows the smallest pool's queries as the number of competing candidates grows.
+4. LUAR encodes each required excerpt once, using all chunks and PyTorch's `high` float32 matrix multiplication setting. Every 250 excerpts and at completion, it saves normalized embeddings and first extraction times to `output/pan20/embeddings.npz`. Subsequent runs reuse matching vectors. For each size and scenario, one job fits both CPU classifiers from scratch in a temporary collection. The command above executes eight jobs and produces 24 method rows.
+
+The timestamped CSV in `output/pan20/` contains the [per-method results](reports/README.md#pan20-scalability). Its companion JSON records the ordered author sample, source lines, pair sides, fandoms, fingerprints, individual job timings and top-three rankings. The rankings follow manifest order, with two queries per author. These are custom attribution results and use a different task from official PAN20 verification.
+
+### PAN20 results at seed 42
+
+The [24-row CSV](reports/pan20-scalability.csv) includes macro-F1, top-1 and top-3 accuracy, extraction time and classifier timings. The table shows top-1 accuracy and the measured duration of one shared retraining job on an AMD Ryzen 5 5600X. The job starts a CPU process, fits both classifiers with one BLAS thread and persists them. Cosine needs no retraining.
+
+| Authors | References per author | Cosine | Standard | Balanced | Shared job |
+|---:|:---|---:|---:|---:|---:|
+| 50 | 3 | 69.00% | 64.00% | 64.00% | 0.87 s |
+| 100 | 3 | 63.00% | 52.00% | 52.00% | 0.95 s |
+| 500 | 3 | 53.90% | 39.10% | 39.10% | 2.63 s |
+| 1,000 | 3 | 47.00% | 31.35% | 31.35% | 6.31 s |
+| 50 | 1–5 | 65.00% | 18.00% | 59.00% | 0.87 s |
+| 100 | 1–5 | 61.00% | 16.50% | 48.50% | 1.05 s |
+| 500 | 1–5 | 50.10% | 12.90% | 35.00% | 2.97 s |
+| 1,000 | 1–5 | 43.15% | 10.20% | 27.55% | 7.77 s |
+
+Cosine led overall in all eight comparisons. On the same first 100 queries with uniform references, cosine top-1 fell from 69% to 50% as the pool grew from 50 to 1,000. The two classifiers fell from 64% to 26%.
+
+**When might retraining help?** For the 1,000-author mixed scenario, balanced regression correctly identified 119 of the 400 queries by authors with only one reference (29.75%). Cosine identified 77 (19.25%) and standard regression identified none. Standard regression chose an author with five references on 1,998 of 2,000 queries. Weighting helped the least represented authors, while cosine gave the highest accuracy across the full pool. See the [breakdown by reference count](reports/README.md#accuracy-by-reference-count).
 
 ## Run the tests
 
