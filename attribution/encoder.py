@@ -51,7 +51,12 @@ class Encoder(nn.Module):
 
 
 if __name__ == "__main__":
+    if not torch.cuda.is_available():
+        raise SystemExit("CUDA is unavailable. Check the NVIDIA driver and CUDA_VISIBLE_DEVICES.")
     encoder = Encoder()
     vector = encoder.encode("Even before the morning train arrived, the town was awake.")
-    print(torch.cuda.get_device_name(), encoder.linear.weight.device, vector.shape,
-          "norm", torch.from_numpy(vector).norm().item())
+    norm = torch.from_numpy(vector).norm()
+    if vector.shape != (512,) or not torch.isfinite(norm) or norm <= 0:
+        raise SystemExit("LUAR did not return a valid 512-dimensional vector.")
+    print(torch.cuda.get_device_name(), encoder.linear.weight.device, vector.shape, "norm", norm.item(),
+          "PyTorch", torch.__version__, "CUDA", torch.version.cuda)

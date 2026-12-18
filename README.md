@@ -8,6 +8,45 @@ This fork ranks up to three likely authors of an English text from a collection 
 - **Pretrained model.** The [encoder adapter](attribution/encoder.py) uses [rrivera1849/LUAR-CRUD](https://huggingface.co/rrivera1849/LUAR-CRUD) at revision `27c903cfaaa8d8f8dc40df42b21e3aa96bfdc4ab`. It loads safetensors weights into the existing Transformers version with strict parameter checks. The encoder stays frozen throughout training and evaluation.
 - **New contributions.** The [attribution package](attribution/) adds incremental enrollment, persistent embeddings and profiles, two retrainable classifiers, a FastAPI service, a PAN18 benchmark and a PAN20 scalability study. The repository includes [tests](tests/) and [benchmark results](reports/).
 
+## Linux quick start for the attribution API
+
+Use a fresh checkout of this fork on **Linux x86_64** with glibc 2.28 or newer, Bash, curl, tar, gzip, sha256sum, getconf and working system CA certificates. Allow about 15 GB of free space for the environment, cache and downloads. Use a local filesystem with hard-link support. Run as your normal user. The first run needs Internet access.
+
+Check that `nvidia-smi` lists the RTX 5090. Use a current NVIDIA driver with CUDA 12.8 support. [NVIDIA lists 570.124.06](https://docs.nvidia.com/cuda/archive/12.8.1/cuda-toolkit-release-notes/index.html) for CUDA 12.8 Update 1 on Linux. The script installs [PyTorch 2.7.1 with the CUDA 12.8 runtime](https://pytorch.org/get-started/previous-versions/#v271) for [Blackwell GPUs](https://pytorch.org/blog/pytorch-2-7/). The system driver is a prerequisite. A separate CUDA Toolkit installation is unnecessary.
+
+From the repository root, run one command and leave the terminal open.
+
+```bash
+bash scripts/setup_linux.sh
+```
+
+1. Wait for `Uvicorn running on http://127.0.0.1:8000`. The terminal prints the detected GPU and the result of a 512-dimensional CUDA embedding check. A fresh installation starts with zero authors and both classifiers unavailable.
+2. Import [postman/PAN18.postman_collection.json](postman/PAN18.postman_collection.json) into Postman Desktop. In **Import authors and train**, open **1. Import PAN18 references**. Select `data/pan18.zip` in the required `archive` field under **Body → form-data**. Keep the defaults for 40 English authors across both splits, or choose `split=test` for 20 authors. Send the request and poll **2** until `completed`.
+3. Use **3** to list authors. Cosine prediction is available immediately. To enable the two logistic methods, send **4. Train both classifiers**, poll **5** until `completed`, then repeat **3** to verify both readiness flags.
+4. Benchmarks work independently of import and training. To evaluate PAN18, send **1A** in **Benchmark PAN18 or PAN20**, poll **2** until `completed`, then send **3** to retrieve the CSV. This takes 16 scenarios. The API also saves the file in `output/benchmarks/`. Requests **1C** and **1D** require [optional PAN20 setup](#optional-pan20-on-linux).
+
+**What setup changes.** [The installer](scripts/setup_linux.sh) verifies a pinned uv download, creates `venv/attribution-linux/` with CPython 3.9 and installs the [locked API dependencies](requirements-linux.txt). It can use an existing Python 3.9 or fetch 3.9.25 under `venv/`. It verifies the LUAR weights and [PAN18 archive](https://zenodo.org/records/3737849) by SHA-256. It skips PAN20 and the original trainer. The [encoder check](attribution/encoder.py) processes a single sample sentence in memory. Setup leaves enrollment and training to the user.
+
+**Restart and recovery.** Stop with **Ctrl+C**. Start again with `venv/attribution-linux/bin/python main.py`. Rerunning setup reuses verified downloads. Startup restores any existing authors and compatible classifiers from `output/attribution/`. For manual test files use `venv/attribution-linux/bin/python -m attribution.manual_testing`.
+
+If installation stops, check the reported file or driver, free space and port 8000. Downloads require access to GitHub releases, PyPI, PyTorch, Hugging Face and Zenodo. The API binds to loopback and has no authentication. Keep this demo local because [Python 3.9 has reached end of life](https://devguide.python.org/versions/).
+
+To run the full test suite including CUDA in a separate terminal, use `LUAR_GPU_TEST=1 venv/attribution-linux/bin/python -m unittest discover -s tests`. The tests use temporary collections.
+
+### Optional PAN20 on Linux
+
+Only the PAN20 scalability benchmark needs these files. In another terminal, run **one** of the following commands from the repository root.
+
+```bash
+# Download the 4.4 GB large training ZIP and extract it. Allow 17 GB free.
+bash scripts/setup_pan20.sh
+
+# Alternatively, supply the original local ZIP. Allow 13 GB free for extraction.
+bash scripts/setup_pan20.sh /path/to/pan20-authorship-verification-training-large.zip
+```
+
+The [optional installer](scripts/setup_pan20.py) reads the [official large training set](https://zenodo.org/records/3724096), verifies both JSONL files by SHA-256 and keeps only `data/pan_paragraph/data.jsonl` and `truth.jsonl` from the download. It preserves a user-supplied ZIP and refuses to replace conflicting files. Once it prints `PAN20 is ready`, send **1D** for a 50-author check. The running API sees the files immediately. No preprocessing or restart is required.
+
 ## Run on Windows with PyCharm
 
 Run PowerShell from the repository root. In PyCharm, select `venv\luar-gpu\Scripts\python.exe` as the interpreter and the repository root as the working directory. On a new machine, first follow the [CUDA 12.8 setup](#optional-nvidia-cuda-128-environment). The tested environment uses Python 3.9.13, PyTorch 2.7.1+cu128, Transformers 4.14.1, scikit-learn 1.2.0 and an NVIDIA RTX 5070.

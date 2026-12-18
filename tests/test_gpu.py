@@ -33,6 +33,9 @@ class GpuTest(unittest.TestCase):
             with TestClient(create_app(Library(encoder, folder))) as client:
                 self.assertEqual(client.get("/docs").status_code, 200)
                 self.assertEqual(client.get("/openapi.json").status_code, 200)
+                self.assertEqual(client.get("/authors").json(), {
+                    "authors": {}, "classifier_ready": False, "balanced_ready": False})
+                self.assertEqual(os.listdir(folder), [])
                 for author, works in problem.references.items():
                     count = 4 if author == "candidate00001" else 3
                     files = [("files", (f"{i}.txt", text.encode("utf-8")))
