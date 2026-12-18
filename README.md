@@ -18,12 +18,21 @@ $py = '.\venv\luar-gpu\Scripts\python.exe'
 & $py -m pip check
 & $py -m attribution.download --pan18
 & $py -m attribution.encoder
-& $py -m uvicorn attribution.api:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
 The downloader verifies SHA-256 checksums and reuses local files. Include `--pan18` to get `data/pan18.zip` for the benchmark, upload and manual tests. The encoder check should print the GPU name, `cuda:0`, a vector shape of `(512,)` and a positive norm. This workflow requires neither PAN20 preprocessing nor training through `src/main.py`.
 
-To launch from PyCharm, run the `uvicorn` module with arguments `attribution.api:create_app --factory --host 127.0.0.1 --port 8000`. Use a single worker for the local collection. The service has no authentication and is intended for local use.
+### Start the local API
+
+In PyCharm, open [main.py](main.py) in the repository root and select **Run 'main'**. Leave the script parameters empty. From PowerShell, run the same file with the project interpreter.
+
+```powershell
+.\venv\luar-gpu\Scripts\python.exe .\main.py
+```
+
+With the GPU environment activated, `python main.py` also works. The launcher accepts no command-line arguments. It starts Uvicorn on `127.0.0.1:8000` with one worker, automatic reload disabled and `info` logging. Open [Swagger UI](http://127.0.0.1:8000/docs) to test the API. The service is local and has no authentication. Stop it with **Ctrl+C** in the terminal or **Stop** in PyCharm before starting another instance on port 8000.
+
+Startup loads LUAR-CRUD on CUDA and restores the local profiles and compatible classifiers from `output/attribution/`. Paths are relative to the repository root even when launched from another directory. Imports, training and benchmarks run only on request. The original [src/main.py](src/main.py) remains the entry point for LUAR training and evaluation.
 
 ## Enroll authors and compare predictions
 
@@ -435,30 +444,30 @@ The dataset names available for training are:
 
 #### Reddit Comments
 ```bash
-python main.py --dataset_name raw_all --do_learn --validate --gpus 4 --experiment_id reddit_model
+python src/main.py --dataset_name raw_all --do_learn --validate --gpus 4 --experiment_id reddit_model
 ```
 #### Amazon Reviews
 ```bash
-python main.py --dataset_name raw_amazon --do_learn --validate --experiment_id amazon_model
+python src/main.py --dataset_name raw_amazon --do_learn --validate --experiment_id amazon_model
 ```
 #### Fanfiction Stories
 ```bash
-python main.py --dataset_name pan_paragraph --do_learn --validate --experiment_id fanfic_model
+python src/main.py --dataset_name pan_paragraph --do_learn --validate --experiment_id fanfic_model
 ```
 
 ## Training Multi-Domain Models
 
 ### Reddit Comments + Amazon Reviews
 ```bash
-python main.py --dataset_name raw_all+raw_amazon --do_learn --validate --gpus 4 --experiment_id reddit_amazon_model
+python src/main.py --dataset_name raw_all+raw_amazon --do_learn --validate --gpus 4 --experiment_id reddit_amazon_model
 ```
 ### Amazon Reviews + Fanfiction Stories
 ```bash
-python main.py --dataset_name raw_amazon+pan_paragraph --do_learn --validate --gpus 4 --experiment_id amazon_stories_model
+python src/main.py --dataset_name raw_amazon+pan_paragraph --do_learn --validate --gpus 4 --experiment_id amazon_stories_model
 ```
 #### Reddit Comments + Fanfiction Stories
 ```bash
-python main.py --dataset_name raw_all+pan_paragraph --do_learn --validate --gpus 4 --experiment_id reddit_stories_model
+python src/main.py --dataset_name raw_all+pan_paragraph --do_learn --validate --gpus 4 --experiment_id reddit_stories_model
 ```
 
 ## Evaluating
@@ -466,17 +475,17 @@ The commands to evaluate on each dataset is shown below. Replace <experiment_id>
 
 ### Reddit Comments
 ```bash
-python main.py --dataset_name raw_all --evaluate --experiment_id <experiment_id> --load_checkpoint
+python src/main.py --dataset_name raw_all --evaluate --experiment_id <experiment_id> --load_checkpoint
 ```
 
 ### Amazon Reviews
 ```bash
-python main.py --dataset_name raw_amazon --evaluate --experiment_id <experiment_id> --load_checkpoint
+python src/main.py --dataset_name raw_amazon --evaluate --experiment_id <experiment_id> --load_checkpoint
 ```
 
 ### Fanfiction Stories
 ```bash
-python main.py --dataset_name pan_paragraph --evaluate --experiment_id <experiment_id> --load_checkpoint
+python src/main.py --dataset_name pan_paragraph --evaluate --experiment_id <experiment_id> --load_checkpoint
 ```
 
 ## Contributing
