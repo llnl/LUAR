@@ -117,7 +117,7 @@ class Pan18ApiTests(unittest.TestCase):
         self.assertNotIn("examples", content)
         discriminator = content["schema"]["discriminator"]
         self.assertEqual(discriminator["propertyName"], "dataset")
-        for dataset in ("pan18", "pan20"):
+        for dataset in ("pan18", "pan20", "gutenberg"):
             name = discriminator["mapping"][dataset].split("/")[-1]
             schema = doc["components"]["schemas"][name]
             required = {"dataset", "protocol"}

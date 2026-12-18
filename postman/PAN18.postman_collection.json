@@ -1,7 +1,7 @@
 {
   "info": {
-    "name": "LUAR · PAN18 and PAN20",
-    "description": "Send requests manually, one job at a time. Choose one benchmark example, then use the shared status and download requests. Both datasets use temporary benchmark collections. PAN18 import extends the active persistent collection. Import and training keep separate job IDs.",
+    "name": "LUAR · PAN18, PAN20 and Gutenberg",
+    "description": "Use Manual enrollment and prediction to upload works and compare rankings. Manual uploads and dataset imports extend the same persistent collection. Benchmarks run in temporary collections. Run one job at a time. Import, training and benchmarking keep separate job IDs.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -12,8 +12,8 @@
   ],
   "item": [
     {
-      "name": "Benchmark PAN18 or PAN20",
-      "description": "Choose pan18 or pan20 and a protocol (uniform, unequal or both). Only PAN20 requires sizes, a list of distinct positive multiples of five. The only optional field is seeds, a list of 1 to 10 distinct integers. Omit seeds for one random selection. Starting another benchmark clears the previous job ID, even if the request fails.",
+      "name": "Benchmark PAN18, PAN20 or Gutenberg",
+      "description": "Choose pan18, pan20 or gutenberg and a protocol (uniform, unequal or both). Only PAN20 accepts and requires sizes, a list of distinct positive multiples of five. The only optional field is seeds, a list of 1 to 10 distinct integers. Omit seeds for one random selection. Starting another benchmark clears the previous job ID, even if the request fails.",
       "event": [
         {
           "listen": "prerequest",
@@ -100,6 +100,20 @@
           }
         },
         {
+          "name": "1E. Gutenberg · both protocols, all 140 works",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/benchmark",
+            "description": "Run python scripts/setup_gutenberg.py on the server first. This benchmark uses the prepared books and reuses cached LUAR vectors independently of live imports and training. The seven splits test each book twice per scenario, for 42 evaluations in total. For a single split, use [42]. Poll request 2 until completed, then download the CSV with request 3.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dataset\": \"gutenberg\",\n  \"protocol\": \"both\",\n  \"seeds\": [42, 43, 44, 45, 46, 47, 48]\n}",
+              "options": { "raw": { "language": "json" } }
+            }
+          }
+        },
+        {
           "name": "2. Check benchmark status",
           "request": {
             "method": "GET",
@@ -119,6 +133,7 @@
     },
     {
       "name": "Import authors and train",
+      "description": "Choose request 1 for PAN18 or 1B for Gutenberg. Both extend the same collection. Poll request 2 until completed and inspect the authors with request 3. New works invalidate both classifiers. Use requests 4 and 5 to train and check the result.",
       "item": [
         {
           "name": "1. Import PAN18 references",
@@ -144,6 +159,29 @@
                 "if (pm.response.code === 202) {",
                 "  pm.collectionVariables.set('importJobId', pm.response.json().id);",
                 "}"
+              ]
+            }
+          }]
+        },
+        {
+          "name": "1B. Import Gutenberg references",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/gutenberg/import",
+            "description": "Run python scripts/setup_gutenberg.py on the server first. The selected seed provides five references per author for 20 authors. Keep the same seed when repeating the import. Changing it can enroll previous test works. Set include_test to true only to enroll all seven works per author. Training is separate. Once request 2 shows completed, available_tests maps each remaining test ID to its author. Find the text on the server under `data/gutenberg/clean/<author>/<id>.txt`.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"seed\": 42,\n  \"include_test\": false\n}",
+              "options": { "raw": { "language": "json" } }
+            }
+          },
+          "event": [{
+            "listen": "test",
+            "script": {
+              "type": "text/javascript",
+              "exec": [
+                "pm.collectionVariables.set('importJobId', pm.response.code === 202 ? pm.response.json().id : '');"
               ]
             }
           }]
@@ -186,6 +224,41 @@
           "request": {
             "method": "GET",
             "url": "{{baseUrl}}/jobs/{{trainJobId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Manual enrollment and prediction",
+      "description": "These requests return results directly. You can also predict after a PAN18 or Gutenberg import. Use Import authors and train for the author list, classifier training and job status.",
+      "item": [
+        {
+          "name": "1. Add or extend an author",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/authors",
+            "description": "Under Body > form-data, enter one author name and select one or more UTF-8 .txt files for that author. Each file should contain one work, up to 2 MiB. Keep a separate work for prediction. Reuse the same name to add more works. Adding a new work requires retraining both classifiers.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "name", "type": "text", "value": "", "description": "Required. Enter the author's name exactly as it should appear in predictions." },
+                { "key": "files", "type": "file", "src": [], "description": "Required. Select one or more .txt files, or repeat the files field for each work." }
+              ]
+            }
+          }
+        },
+        {
+          "name": "2. Predict the author",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/predict",
+            "description": "Replace the sample text with a held-out passage. Use cosine immediately after enrollment. To compare all three methods, train both classifiers in Import authors and train, wait for completion and resend the same text with method set to logistic and logistic_balanced in turn. The API returns up to three candidates.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"The rain had stopped by the time we reached the station.\",\n  \"method\": \"cosine\"\n}",
+              "options": { "raw": { "language": "json" } }
+            }
           }
         }
       ]

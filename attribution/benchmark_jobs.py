@@ -28,7 +28,7 @@ class SharedEncoder:
         try:
             if not self.high_precision:
                 return self.library.encoder.encode(text)
-            # Match the PAN20 CLI cache while preserving live prediction settings.
+            # Match the PAN20 and Gutenberg CLI caches while preserving live prediction settings.
             import torch
             previous = torch.get_float32_matmul_precision()
             try:

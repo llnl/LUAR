@@ -1,10 +1,12 @@
-# How to read the PAN18 and PAN20 CSV reports
+# How to read the attribution CSV reports
+
+For the 140 complete English works, see the [Gutenberg benchmark](#gutenberg-benchmark).
 
 For the comparison across 50, 100, 500 and 1,000 candidate authors, see [PAN20 scalability](#pan20-scalability).
 
 For a quick comparison, filter [pan18-unequal.csv](pan18-unequal.csv) to `seed = mean` and choose one `scenario`. Compare `all_top1` for the whole collection, `new_top1` for newcomers and `add_s` for the time it took to make predictions available. Use `all_top3` if a shortlist is useful.
 
-For either dataset, `protocol = both` combines the uniform and unequal scenarios on the same sample. PAN18 produces six distinct scenarios per sample because the three-reference control appears in both sets. PAN20 produces two scenarios per pool size. The protocol is part of the API filename. The `scenario` column identifies the individual comparison in each row.
+For all three datasets, `protocol = both` combines the uniform and unequal scenarios on the same sample. PAN18 and Gutenberg each produce six distinct scenarios per sample because the three-reference control appears in both sets. PAN20 produces two scenarios per pool size. The protocol is part of the API filename. The `scenario` column identifies the individual comparison in each row.
 
 ## PAN18 benchmark summaries
 
@@ -39,6 +41,16 @@ Newcomers are the 20% of candidates enrolled last in each problem. All candidate
 The first two assignments rotate by seed within groups of five sorted candidate IDs.
 
 **Example.** In the `mean` rows for `new_1_old_5`, balanced regression has `new_top1 = 0.4276113` and cosine has `0.1471581`. Retraining improved first-choice accuracy for newcomers by 28.0 percentage points. The estimated time to add the group rose from 0.072 to 0.901 seconds. The extra 0.829 seconds paid for both classifiers together.
+
+## Gutenberg benchmark
+
+In Postman, use **1E** under **Benchmark PAN18, PAN20 or Gutenberg**, then **2** for status and **3** to download the CSV. This runs independently of the [live import](../README.md#import-gutenberg-authors). The API publishes the same CSV columns as the CLI. Run the CLI with the same explicit seeds for the detailed JSON used below.
+
+[The Gutenberg CSV](gutenberg.csv) uses the [PAN18 columns and reference assignments](#pan18-benchmark-summaries). Each seed covers one group of 20 authors. The six scenarios and three methods share the same 40 test works within each split. The `new_*` columns use the eight queries from the four newcomers. The `mean` rows average the seven splits equally. The file contains 126 individual rows and 18 means.
+
+The [reproduction command](../README.md#reproduce-the-gutenberg-benchmark) uses seeds 42–48. Across these splits each work is held out twice. The newcomers change every split and each author joins once or twice. In `extra_4` four authors receive a fourth work. In `mixed_1_5` four authors receive each count. In `new_1_old_5` the 16 existing authors contribute 80 references and the four newcomers contribute four.
+
+Use the matching JSON to audit a prediction. Look up the work ID under `runs[i].manifest.tests` for the expected author, `books` for the title and `runs[i].results[j][method].rankings` for the three candidates. The actual references are the first `reference_counts[author]` entries in `manifest.references[author]`. The CSV's `extraction_s` and `add_s` estimate enrollment from scratch even during a cached run. The JSON's `cache.reused`, `cache.encoded` and `cache.extraction_s` show the work done on this invocation.
 
 ## Individual Postman predictions
 

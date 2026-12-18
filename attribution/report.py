@@ -1,4 +1,4 @@
-"""Combine PAN18 JSON reports, weighting each seed equally."""
+"""Summarize PAN18 and Gutenberg experiments, weighting each seed equally."""
 import argparse
 import csv
 import json
@@ -25,7 +25,14 @@ def records(reports):
 
 
 def write_report(inputs, output):
-    write_summary([json.loads(path.read_bytes()) for path in inputs], output)
+    reports = []
+    for path in inputs:
+        report = json.loads(path.read_bytes())
+        if report.get("dataset") == "gutenberg":
+            reports.extend(report["runs"])
+        else:
+            reports.append(report)
+    write_summary(reports, output)
 
 
 def write_summary(reports, output):
@@ -34,7 +41,8 @@ def write_summary(reports, output):
     reports = sorted(reports, key=lambda r: r["seed"])
     if len({r["seed"] for r in reports}) != len(reports):
         raise ValueError("Duplicate seed")
-    if len({(r["encoder"], r["archive_sha256"]) for r in reports}) != 1:
+    if len({(r["encoder"], r["dataset_sha256"] if "dataset_sha256" in r else r["archive_sha256"])
+            for r in reports}) != 1:
         raise ValueError("Incompatible checkpoints or datasets")
     protocols = {r.get("protocol", "legacy") for r in reports}
     if len(protocols) != 1:
@@ -63,6 +71,7 @@ def write_summary(reports, output):
         writer.writeheader()
         for row in rows + averages:
             writer.writerow({k: round(v, 7) if isinstance(v, float) else v for k, v in row.items()})
+    return averages
 
 
 if __name__ == "__main__":

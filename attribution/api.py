@@ -7,12 +7,14 @@ from typing import List, Literal, Optional, Union
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field, StrictInt, StrictStr, conint, validator
+from pydantic import BaseModel, Field, StrictBool, StrictInt, StrictStr, conint, validator
 
 from .benchmark import PROTOCOLS
 from .benchmark_jobs import benchmark_pan18, benchmark_pan20
 from .core import Conflict, Library
 from .download import PAN18_HASH
+from .gutenberg import DATA as GUTENBERG_DATA, OUTPUT as GUTENBERG_OUTPUT
+from .gutenberg_jobs import benchmark_gutenberg, import_gutenberg
 from .jobs import Jobs
 from .pan18_jobs import import_pan18
 from .scalability import PAN20_PROTOCOLS
@@ -46,6 +48,18 @@ class Pan18Benchmark(BenchmarkRequest):
     dataset: Literal["pan18"]
 
 
+class GutenbergBenchmark(BenchmarkRequest):
+    dataset: Literal["gutenberg"]
+
+
+class GutenbergImport(BaseModel):
+    seed: StrictInt = Field(42, description="Choose the same five references as this benchmark seed.")
+    include_test: StrictBool = Field(False, description="Also enroll the two test works per author.")
+
+    class Config:
+        extra = "forbid"
+
+
 class Pan20Benchmark(BenchmarkRequest):
     dataset: Literal["pan20"]
     sizes: List[conint(strict=True, gt=0, multiple_of=5)] = Field(
@@ -64,6 +78,7 @@ def read_archive(stream):
 
 def create_app(library=None, *, archive_path=Path("data/pan18.zip"),
                pan20_dir=Path("data/pan_paragraph"), pan20_cache=Path("output/pan20/embeddings.npz"),
+               gutenberg_dir=GUTENBERG_DATA, gutenberg_cache=GUTENBERG_OUTPUT / "embeddings.npz",
                report_dir=Path("output/benchmarks")):
     if library is None:
         from .encoder import Encoder
@@ -108,9 +123,14 @@ def create_app(library=None, *, archive_path=Path("data/pan18.zip"),
         """Fit standard and class-balanced logistic regression on the same saved vectors."""
         return jobs.start()
 
+    def require_gutenberg():
+        if not (gutenberg_dir / "manifest.csv").is_file():
+            raise HTTPException(404, "Run python scripts/setup_gutenberg.py first")
+
     @app.post("/benchmark", status_code=202)
-    def benchmark(request: Union[Pan18Benchmark, Pan20Benchmark] = Body(..., discriminator="dataset")):
-        """Run PAN18 or PAN20 in temporary collections. Omit seeds for one random sample."""
+    def benchmark(request: Union[Pan18Benchmark, Pan20Benchmark, GutenbergBenchmark] = Body(
+            ..., discriminator="dataset")):
+        """Run PAN18, PAN20 or Gutenberg in temporary collections. Omit seeds for one random sample."""
         seeds = request.seeds if request.seeds is not None else [None]
         if isinstance(request, Pan18Benchmark):
             if not archive_path.is_file():
@@ -119,6 +139,11 @@ def create_app(library=None, *, archive_path=Path("data/pan18.zip"),
                 archive = read_archive(stream)
             operation = partial(benchmark_pan18, jobs, archive, request.protocol, seeds, report_dir)
             count = 4 * len(PROTOCOLS[request.protocol])
+        elif isinstance(request, GutenbergBenchmark):
+            require_gutenberg()
+            operation = partial(benchmark_gutenberg, jobs, gutenberg_dir, gutenberg_cache,
+                                request.protocol, seeds, report_dir)
+            count = len(PROTOCOLS[request.protocol])
         else:
             if not all((pan20_dir / name).is_file() for name in ("data.jsonl", "truth.jsonl")):
                 raise HTTPException(404, "PAN20 requires local data.jsonl and truth.jsonl")
@@ -138,6 +163,14 @@ def create_app(library=None, *, archive_path=Path("data/pan18.zip"),
         operation = partial(import_pan18, jobs, data, language, split, include_unknown)
         return jobs.submit("pan18_import", operation, language=language, split=split,
                            include_unknown=include_unknown)
+
+    @app.post("/gutenberg/import", status_code=202)
+    def load_gutenberg(request: GutenbergImport = Body(GutenbergImport())):
+        """Add five works per author from the prepared local corpus, or all seven with include_test."""
+        require_gutenberg()
+        operation = partial(import_gutenberg, jobs, gutenberg_dir, gutenberg_cache,
+                            request.seed, request.include_test)
+        return jobs.submit("gutenberg_import", operation, **request.dict())
 
     @app.get("/jobs/{job_id}")
     def job(job_id: str):

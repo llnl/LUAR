@@ -1,4 +1,4 @@
-"""Reproduce the English PAN18 experiment with the same collection and jobs as the API."""
+"""Shared work-level evaluation and the English PAN18 benchmark CLI."""
 import argparse
 import hashlib
 import json
@@ -144,6 +144,14 @@ def default_output(protocol, seed):
     return Path(f"output/{local_time:%Y-%m-%d_%H-%M-%S.%f%z}-pan18-{protocol}.json")
 
 
+def print_summary(summary):
+    print("scenario    method            F1    top1  top3  newF1 new1  new3  add(s)")
+    for row in summary:
+        scores = [row[g+"_"+m] for g in ("all", "new") for m in ("macro_f1", "top1", "top3")]
+        print(f"{str(row['scenario']):11} {row['method']:17}", *(f"{v:.3f}" for v in scores),
+              f"{row['add_s']:.3f}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, default=Path("data/pan18.zip"))
@@ -172,11 +180,7 @@ def main():
     mode = "x" if args.output is None and args.seed is None else "w"
     with output.open(mode, encoding="utf-8") as stream:
         json.dump(report, stream, indent=2)
-    print("scenario    method            F1    top1  top3  newF1 new1  new3  add(s)")
-    for row in summary:
-        scores = [row[g+"_"+m] for g in ("all", "new") for m in ("macro_f1", "top1", "top3")]
-        print(f"{str(row['scenario']):11} {row['method']:17}", *(f"{v:.3f}" for v in scores),
-              f"{row['add_s']:.3f}")
+    print_summary(summary)
     print(output)
 
 

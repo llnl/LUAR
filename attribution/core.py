@@ -101,8 +101,11 @@ class Library:
         author = clean(author)
         return dict(author=author, **self.add_many({author: texts}))
 
-    def add_many(self, groups, *, progress=None):
+    def add_many(self, groups, *, progress=None, encode=None):
         """Validate all labels before encoding and publish a single collection revision."""
+        # A bulk importer can supply a validated cache without replacing the live encoder.
+        if encode is None:
+            encode = self.encoder.encode
         incoming = {}
         total = 0
         for author, texts in groups.items():
@@ -125,7 +128,7 @@ class Library:
             for key, (author, text) in pending.items():
                 if progress:
                     progress(len(added), len(pending))
-                added[key] = (author, unit(self.encoder.encode(text)))
+                added[key] = (author, unit(encode(text)))
             if progress:
                 progress(len(added), len(pending))
             extracted = perf_counter()

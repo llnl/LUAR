@@ -6,7 +6,7 @@ This fork ranks up to three likely authors of an English text from a collection 
 
 - **Upstream code.** This fork preserves the history of [LLNL/LUAR](https://github.com/LLNL/LUAR/tree/c0320eafb0a7685367ca00c12ecf5015d7e6daf3) through `c0320ea` and the Windows, CUDA and PAN20 setup in `691f870`. It reuses [SelfAttention](src/models/layers.py) directly and follows the [original LUAR architecture](src/models/transformer.py). The [upstream documentation](#learning-universal-authorship-representations) follows this guide.
 - **Pretrained model.** The [encoder adapter](attribution/encoder.py) uses [rrivera1849/LUAR-CRUD](https://huggingface.co/rrivera1849/LUAR-CRUD) at revision `27c903cfaaa8d8f8dc40df42b21e3aa96bfdc4ab`. It loads safetensors weights into the existing Transformers version with strict parameter checks. The encoder stays frozen throughout training and evaluation.
-- **New contributions.** The [attribution package](attribution/) adds incremental enrollment, persistent embeddings and profiles, two retrainable classifiers, a FastAPI service, a PAN18 benchmark and a PAN20 scalability study. The repository includes [tests](tests/) and [benchmark results](reports/).
+- **New contributions.** The [attribution package](attribution/) adds incremental enrollment, persistent embeddings and profiles, two retrainable classifiers, a FastAPI service, PAN18 and Project Gutenberg benchmarks and a PAN20 scalability study. The repository includes [tests](tests/) and [benchmark results](reports/).
 
 ## Linux quick start for the attribution API
 
@@ -23,7 +23,7 @@ bash scripts/setup_linux.sh
 1. Wait for `Uvicorn running on http://127.0.0.1:8000`. The terminal prints the detected GPU and the result of a 512-dimensional CUDA embedding check. A fresh installation starts with zero authors and both classifiers unavailable.
 2. Import [postman/PAN18.postman_collection.json](postman/PAN18.postman_collection.json) into Postman Desktop. In **Import authors and train**, open **1. Import PAN18 references**. Select `data/pan18.zip` in the required `archive` field under **Body → form-data**. Keep the defaults for 40 English authors across both splits, or choose `split=test` for 20 authors. Send the request and poll **2** until `completed`.
 3. Use **3** to list authors. Cosine prediction is available immediately. To enable the two logistic methods, send **4. Train both classifiers**, poll **5** until `completed`, then repeat **3** to verify both readiness flags.
-4. Benchmarks work independently of import and training. To evaluate PAN18, send **1A** in **Benchmark PAN18 or PAN20**, poll **2** until `completed`, then send **3** to retrieve the CSV. This takes 16 scenarios. The API also saves the file in `output/benchmarks/`. Requests **1C** and **1D** require [optional PAN20 setup](#optional-pan20-on-linux).
+4. Benchmarks work independently of import and training. To evaluate PAN18, send **1A** in **Benchmark PAN18, PAN20 or Gutenberg**, poll **2** until `completed`, then send **3** to retrieve the CSV. This takes 16 scenarios. The API also saves the file in `output/benchmarks/`. Requests **1C** and **1D** require [optional PAN20 setup](#optional-pan20-on-linux). For **1E**, [prepare Gutenberg](#prepare-the-project-gutenberg-corpus) first.
 
 **What setup changes.** [The installer](scripts/setup_linux.sh) verifies a pinned uv download, creates `venv/attribution-linux/` with CPython 3.9 and installs the [locked API dependencies](requirements-linux.txt). It can use an existing Python 3.9 or fetch 3.9.25 under `venv/`. It verifies the LUAR weights and [PAN18 archive](https://zenodo.org/records/3737849) by SHA-256. It skips PAN20 and the original trainer. The [encoder check](attribution/encoder.py) processes a single sample sentence in memory. Setup leaves enrollment and training to the user.
 
@@ -46,6 +46,34 @@ bash scripts/setup_pan20.sh /path/to/pan20-authorship-verification-training-larg
 ```
 
 The [optional installer](scripts/setup_pan20.py) reads the [official large training set](https://zenodo.org/records/3724096), verifies both JSONL files by SHA-256 and keeps only `data/pan_paragraph/data.jsonl` and `truth.jsonl` from the download. It preserves a user-supplied ZIP and refuses to replace conflicting files. Once it prints `PAN20 is ready`, send **1D** for a 50-author check. The running API sees the files immediately. No preprocessing or restart is required.
+
+## Prepare the Project Gutenberg corpus
+
+The [selection](datasets/gutenberg.csv) lists 140 English works of fiction by 20 authors, seven works each, chosen from the [Project Gutenberg catalog](https://www.gutenberg.org/ebooks/offline_catalogs.html). This optional step prepares complete works for the [Gutenberg import](#import-gutenberg-authors) and [Gutenberg benchmark](#reproduce-the-gutenberg-benchmark). It leaves the API collection untouched and makes no training or test assignments.
+
+Run one command from the repository root. The [preparation script](scripts/setup_gutenberg.py) uses the Python 3.9 standard library and runs on CPU. Allow about 250 MB of free space. On Windows, use PowerShell or run the same file in PyCharm.
+
+```powershell
+.\venv\luar-gpu\Scripts\python.exe scripts\setup_gutenberg.py
+```
+
+On Linux or in Git Bash, run the wrapper.
+
+```bash
+bash scripts/setup_gutenberg.sh
+```
+
+The script downloads only missing texts from [Project Gutenberg mirrors](https://www.gutenberg.org/MIRRORS.ALL). It tries Old Dominion University first and can retry from the Project Gutenberg mirror. Rerun after an interruption to reuse verified files. Append `--offline` to validate the local corpus and rebuild missing clean files using only cached originals.
+
+| Output under `data/gutenberg/` | Contents |
+|---|---|
+| `raw/<id>.txt` | Unmodified source with the Gutenberg header and licence. |
+| `clean/<author>/<id>.txt` | One UTF-8 narrative per work, with LF line endings. |
+| `manifest.csv` | Inventory published after validation. Includes the source URL, author, title, relative path, whitespace-separated word count, byte size and SHA-256 of each clean file. |
+
+The script checks the ebook ID, English language, title and author against the selection. It removes the Gutenberg envelope, normalizes line endings, trims trailing whitespace and discards outer blank lines. It verifies the SHA-256 of this body before applying the reviewed `first_line` and `last_line` values (one-based, inclusive). These ranges exclude introductory material, advertisements and end notes outside the narrative. It removes marked illustration captions and two embedded editorial notes, repairs misencoded em dashes in *Lady Audley's Secret* and collapses excess blank lines. It keeps original spelling, punctuation, dialogue, narrative framing and authorial notes within the selected passages.
+
+Validation rejects duplicate works after whitespace normalization, residual Gutenberg markers, invalid characters and texts with fewer than 10,000 words. If a local file differs, inspect it and move it aside before retrying. If a mirror supplies a revised edition, review the new text and its boundaries before updating the selection. Use the manifest for the selected corpus. Git ignores the downloaded and generated files.
 
 ## Run on Windows with PyCharm
 
@@ -75,7 +103,15 @@ Startup loads LUAR-CRUD on CUDA and restores the local profiles and compatible c
 
 ## Enroll authors and compare predictions
 
-Open [FastAPI /docs](http://127.0.0.1:8000/docs) and choose **Try it out**, or send the same requests from Postman.
+Open [FastAPI /docs](http://127.0.0.1:8000/docs) and choose **Try it out**, or import the [Postman collection](postman/PAN18.postman_collection.json). The collection covers all nine API operations.
+
+### Manual enrollment and prediction in Postman
+
+1. Open **Manual enrollment and prediction → 1. Add or extend an author**. Under **Body → form-data**, enter the author's `name` and select one or more UTF-8 `.txt` works under `files`. Send one request per author. Check `added` and `skipped` in the response. This request finishes directly and has no job ID.
+2. Open **2. Predict the author** in the same folder. Under **Body → raw → JSON**, replace the example text with a work you kept out of enrollment. Send with `"method": "cosine"`. You can start here if you already imported authors.
+3. To compare classifiers, open **Import authors and train**. Check **3** for at least two authors, send **4** to train and poll **5** until `completed`. Return to **2. Predict the author** and resend the same text twice, changing only `method` to `logistic` and then `logistic_balanced`.
+
+### API request details
 
 1. **Upload works** with `POST /authors`. Use multipart form data with a case-sensitive `name` field and one or more `files` fields. Each UTF-8 `.txt` file should contain one complete work of up to 2 MiB. Reuse a name to extend its profile. After whitespace normalization, the API skips duplicates for the same author and returns HTTP 409 for conflicting authors. The response includes `added`, `skipped`, `extraction_s` and `update_s`.
 2. **Check the collection** with `GET /authors`. It returns each author's distinct work count, `classifier_ready` for standard regression and `balanced_ready` for weighted regression.
@@ -113,20 +149,21 @@ if ($job.status -eq 'completed') {
 }
 ```
 
-## Run benchmarks and PAN18 imports in Postman
+## Run benchmarks and imports in Postman
 
-Import the [PAN18 and PAN20 Postman collection](postman/PAN18.postman_collection.json) and set `baseUrl` to `http://127.0.0.1:8000`. Restart the API after updating the code. In **Benchmark PAN18 or PAN20**, send one start request (1A–1D), poll **2. Check benchmark status** until `completed`, then send **3. Download CSV report**. The collection saves the job ID from HTTP 202. Training, import and benchmarking share a single job slot. Starting another job while one is running returns HTTP 409.
+Import the [Postman collection](postman/PAN18.postman_collection.json) and set `baseUrl` to `http://127.0.0.1:8000`. Restart the API after updating the code. In **Benchmark PAN18, PAN20 or Gutenberg**, send one start request (1A–1E), poll **2. Check benchmark status** until `completed`, then send **3. Download CSV report**. The collection saves the job ID from HTTP 202. Training, import and benchmarking share a single job slot. Starting another job while one is running returns HTTP 409.
 
 ### Generate a benchmark CSV
 
 Send `POST /benchmark` with **Body → raw → JSON**. The API requires `dataset` and `protocol` in every request. PAN20 also requires `sizes`. A missing body, missing required fields, unsupported options or extra fields return HTTP 422.
 
-Both datasets accept `uniform`, `unequal` and `both`. Use `both` for a single report comparing the two protocols on one shared sample, even without explicit seeds.
+All three datasets accept `uniform`, `unequal` and `both`. Use `both` for a single report comparing the two protocols on one shared sample, even without explicit seeds.
 
 | Dataset | Required protocol | Sizes | Local input |
 |---|---|---|---|
 | `pan18` | `uniform` runs 1, 3 and 5 works per author. `unequal` runs the four scenarios in the [PAN18 comparison](#unequal-reference-counts-on-an-rtx-5070). `both` runs six distinct scenarios, counting the shared three-work control once. | Omit this field. PAN18 defines four candidate pools. | `data/pan18.zip` |
 | `pan20` | `uniform` uses three references each. `unequal` uses the rotating counts 1–5 (`mixed_1_5`). `both` compares these on the same queries. | Supply a nonempty array of distinct positive multiples of five. | `data/pan_paragraph/data.jsonl` and `truth.jsonl` |
+| `gutenberg` | Same scenarios as PAN18, with one pool of 20 authors. | Omit this field. | [Prepared corpus](#prepare-the-project-gutenberg-corpus) under `data/gutenberg/` |
 
 **Sampling.** Omit `seeds` to draw one fresh sample without a fixed seed. The job then shows `"seeds": null` and the CSV sample rows have an empty `seed` cell. To reproduce an experiment, provide 1–10 distinct integers in `seeds`, including zero if desired. An empty list or explicit `null` is invalid. The API rejects `seed`, `seed_count` and `repeats`. Each sample is shared by the three methods.
 
@@ -154,13 +191,21 @@ To reproduce the PAN20 scalability report, request both scenarios and the origin
 {"dataset": "pan20", "protocol": "both", "sizes": [50, 100, 500, 1000], "seeds": [42]}
 ```
 
-PAN20 indexes the local files once per job. It reuses matching CLI embeddings from `output/pan20/embeddings.npz` and encodes missing excerpts. A new random sample can therefore take longer. The job reports `stage`, `current_seed`, `processed` and `pending_at_start` during encoding. If a requested size cannot be filled, the API reports a failed job with the eligible count. Both datasets use temporary collections and leave saved authors and classifiers untouched.
+PAN20 indexes the local files once per job. It reuses matching CLI embeddings from `output/pan20/embeddings.npz` and encodes missing excerpts. A new random sample can therefore take longer. The job reports `stage`, `current_seed`, `processed` and `pending_at_start` during encoding. If a requested size cannot be filled, the API reports a failed job with the eligible count. All benchmarks use temporary collections and leave saved authors and classifiers untouched.
+
+For the full [Gutenberg comparison](#reproduce-the-gutenberg-benchmark), send **1E**. These seven splits cover all 140 works twice in testing, with 42 evaluations and 144 CSV rows including means. Use `"seeds": [42]` for a single reproducible split. You can run the benchmark before importing or training.
+
+```json
+{"dataset": "gutenberg", "protocol": "both", "seeds": [42, 43, 44, 45, 46, 47, 48]}
+```
+
+The Gutenberg benchmark and import share `output/gutenberg/embeddings.npz` with the CLI. If the manifest is missing, both endpoints return HTTP 404 with the preparation command. Validation runs before encoding. During extraction, `processed` counts newly encoded works out of `pending_at_start`. Check `cache.reused`, `cache.encoded` and `cache.extraction_s` for actual cache use and extraction time. The CSV estimates enrollment with original extraction times even on a cache hit.
 
 Job status includes `completed_scenarios` and `total_scenarios`. A completed job returns `generated_at` (local time with UTC offset), `report_path` and `report_url`. Use **Send and Download** on `GET /jobs/{job_id}/report` for a copy. Keep using the job ID in this URL.
 
 The API names each CSV when it finishes writing the report, using the server's local date, time and UTC offset. For example, `output/benchmarks/2026-12-17_20-43-13+0200-pan18-unequal.csv` was generated at 20:43:13 on 17 December 2026 in UTC+02:00. If the same protocol produces a second file in that second, the filename also includes microseconds. After a restart, open saved CSVs on disk because job IDs expire. See the [CSV column guide](reports/README.md) for definitions and a worked example.
 
-### Import the archive into the active collection
+### Import the PAN18 archive into the active collection
 
 For `POST /pan18/import`, choose **Body → form-data** and select `data/pan18.zip` in the required `archive` file field. Omitting the file returns HTTP 422. With just the file, the API adds all English reference works from both splits.
 
@@ -184,7 +229,28 @@ The importer identifies repeated authors across problems by their complete sets 
 
 The import extends the persistent collection in one update. It skips existing works, rejects ambiguous assignments and leaves the collection unchanged on failure. During encoding, follow `processed` and `pending_at_start` in the job status. On completion, inspect `added`, `skipped`, `total_authors` and `total_works`, then confirm with `GET /authors`. Cosine prediction is ready immediately. Run `POST /train` after adding works to enable both classifiers. A repeated import that adds nothing preserves both models.
 
-### Prepare files for manual tests
+### Import Gutenberg authors
+
+[Prepare the corpus](#prepare-the-project-gutenberg-corpus) on the API machine. In **Import authors and train**, send **1B. Import Gutenberg references**. This sends `POST /gutenberg/import` with the following JSON. The API reads local files, so there is no archive upload.
+
+```json
+{"seed": 42, "include_test": false}
+```
+
+1. Poll **2. Check import status** until `completed`. On an empty collection the default import enrolls 100 books by 20 authors. It uses the same five references per author as the seed-42 benchmark. The `available_tests` object maps the remaining 40 Gutenberg IDs to their authors. It excludes any works already enrolled.
+2. Use **3** to inspect the collection. Previously enrolled authors, including PAN18 authors, still compete in live predictions. Cosine is available immediately. Send **4** to train both classifiers, then poll **5**.
+3. Choose an ID and author from `available_tests`. Open `data/gutenberg/clean/<author>/<id>.txt` on the server. Use the [prediction instructions](#enroll-authors-and-compare-predictions) to compare methods on that work. The CLI and API benchmarks always evaluate Gutenberg separately.
+
+The JSON fields are optional and default to the values shown above. Repeat the same import to skip enrolled works and preserve trained classifiers. A different integer `seed` can add works previously held out. Set `include_test` to `true` only to enroll all seven books per author. Imports are additive. Switching back to `false` keeps previously imported works. A label conflict fails the job without publishing a partial collection. New works require retraining for logistic predictions.
+
+For a seed-42 example, verify that `available_tests` lists `946` for Jane Austen. To use *Lady Susan* in Postman, copy the JSON with PowerShell, paste it into **Body → raw → JSON** in **Manual enrollment and prediction → 2. Predict the author**, then change only `method` to compare rankings.
+
+```powershell
+$file = '.\data\gutenberg\clean\Jane Austen\946.txt'
+@{ text = Get-Content -LiteralPath $file -Raw -Encoding UTF8; method = 'cosine' } | ConvertTo-Json | Set-Clipboard
+```
+
+### Prepare PAN18 files for manual tests
 
 Run the exporter from the repository root. It uses `data/pan18.zip` by default. To use another location, pass the path to the official ZIP as the first argument.
 
@@ -208,7 +274,7 @@ The author folder encodes the archive split, language and candidate. Replace hyp
 - Use `train/` for `POST /authors` when enrolling manually. It contains the known works.
 - Use `test/` for `POST /predict`. Each file is assigned to its true author using the official ground truth. The filename includes the first problem where that text appeared.
 
-To paste a test file into Postman as **Body → raw → JSON**, copy a complete request with PowerShell. Change only `method` to compare predictions on the same text.
+To paste a test file into **Manual enrollment and prediction → 2. Predict the author** as **Body → raw → JSON**, copy a complete request with PowerShell. Change only `method` to compare predictions on the same text.
 
 ```powershell
 $file = '.\data\manual-testing\pan18\pan18-test-en-candidate00008\test\problem00001-unknown00064.txt'
@@ -287,6 +353,40 @@ The [original two-method report](reports/pan18.csv) and table below preserve the
 **When is retraining worthwhile?** With one reference per author, logistic regression improved mean top-1 accuracy by 9.1 percentage points and top-3 by 7.1 points. With three or five references, cosine profiles gave higher overall macro-F1 and top-3 accuracy and faster enrollment. Logistic regression still led on overall top-1 by 2.6 and 1.5 points respectively. With three references, that top-1 advantage did not hold for new authors.
 
 Extraction averaged 71, 215 and 351 ms for the three scenarios. Fitting took 7.6, 9.5 and 11.2 ms. The full job added about 0.81 seconds. These results cover equal numbers of reference works per author.
+
+## Reproduce the Gutenberg benchmark
+
+[Prepare the corpus](#prepare-the-project-gutenberg-corpus) first. Use the same Python environment and frozen LUAR-CRUD weights as the API. Run the [benchmark](attribution/gutenberg.py) from the repository root. The CLI works independently of the server and the PAN datasets.
+
+```powershell
+.\venv\luar-gpu\Scripts\python.exe -m attribution.gutenberg --protocol both --seeds 42 43 44 45 46 47 48
+```
+
+```bash
+venv/attribution-linux/bin/python -m attribution.gutenberg --protocol both --seeds 42 43 44 45 46 47 48
+```
+
+The required `--protocol` uses the [PAN18 scenarios](reports/README.md#pan18-benchmark-summaries). Choose `uniform` for 1, 3 and 5 works per author, `unequal` for 3, `extra_4`, `mixed_1_5` and `new_1_old_5`, or `both` for all six distinct comparisons. Omit `--seeds` for one random split or pass `--seed 42` for a single reproducible split.
+
+- **Split whole works before encoding.** Each author supplies two test works and an ordered pool of five possible references. Each scenario uses the required prefix of that pool. All three methods rank the same 20 candidates for each of the 40 queries. The four authors enrolled last contribute eight queries to the newcomer metrics. Every scenario starts with a fresh temporary collection.
+- **Cover all 140 works.** Seeds 42–48 rotate a shuffled list for each author by two positions per split. Each title appears exactly twice in testing and once in each reference position. The first five splits give each author one turn as a newcomer. The remaining two start a new shuffled cycle of newcomer assignments. These splits share works, so the 280 test appearances per scenario are correlated.
+- **Reuse vectors.** The first run encodes each complete work once on CUDA. It saves each 512-dimensional vector and its original extraction time in `output/gutenberg/embeddings.npz`. The cache checks the encoder version, matrix multiplication setting and clean file hashes. Rerun after an interruption to resume. A full cache skips model loading. Use a separate `--output-dir` to measure a fresh extraction.
+- **Inspect results.** The same directory receives a timestamped CSV with per-seed scores and means, plus a JSON file with book IDs, splits, reference counts, rankings and timings. In JSON, `cache.extraction_s` measures new extractions during this run. The CSV estimates enrollment of all four newcomers using their original extraction times. See [column definitions](reports/README.md#gutenberg-benchmark) and the [reference results](reports/gutenberg.csv).
+
+### Gutenberg results on an RTX 5070
+
+| References | Cosine top-1 | Standard top-1 | Balanced top-1 |
+|---|---:|---:|---:|
+| 1 per author | 31.43% | 31.43% | 31.43% |
+| 3 per author | 47.50% | 39.29% | 39.29% |
+| 5 per author | 56.79% | 42.86% | 42.86% |
+| `extra_4` | 48.57% | 13.57% | 41.07% |
+| `mixed_1_5` | 42.86% | 15.71% | 38.21% |
+| `new_1_old_5` | 51.43% | 37.14% | 40.00% |
+
+Cosine profiles had the highest overall macro-F1 in every scenario. With five works each they reached 54.13% macro-F1 and 80.00% top-3. In `new_1_old_5`, balanced regression improved newcomer top-1 from 14/56 to 19/56 relative to cosine. It also reduced correct first choices for existing authors from 130/224 to 93/224. Use cosine for overall accuracy on this collection and consider balanced regression when identification of newcomers with a single book has priority.
+
+Initial extraction took 352.72 seconds after warm-up. With all 140 vectors cached, the 42 evaluations took 78.94 seconds. Each job trained and saved both classifiers in 0.98 seconds on average. These results concern complete works in this selection. Repeated characters, settings and subject matter may also influence attribution.
 
 ## Reproduce the PAN20 scalability benchmark
 

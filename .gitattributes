@@ -1,3 +1,4 @@
 scripts/prepare_pan18.sh text eol=lf
 scripts/setup_linux.sh text eol=lf
 scripts/setup_pan20.sh text eol=lf
+scripts/setup_gutenberg.sh text eol=lf
